@@ -41,6 +41,15 @@ interface GestureBackend {
         onFinished: (accepted: Boolean, completed: Boolean) -> Unit,
     )
 
+    fun dispatchTap(
+        point: PixelPoint,
+        durationMs: Long,
+        token: CancellationToken,
+        onFinished: (accepted: Boolean, completed: Boolean) -> Unit,
+    ) {
+        dispatchTap(point, token, onFinished)
+    }
+
     fun dispatchSwipe(
         start: PixelPoint,
         end: PixelPoint,
@@ -194,14 +203,15 @@ class SequentialGestureRunner(
                 }
             }
 
-            StepKind.TAP -> {
+            StepKind.TAP, StepKind.LONG_PRESS -> {
                 val norm = step.start
                 if (norm == null) {
                     advance()
                     return
                 }
                 val pixel = CoordinateTransform.toPixel(norm, bounds)
-                backend.dispatchTap(pixel, token) { accepted, completed ->
+                val dur = if (step.kind == StepKind.LONG_PRESS) step.durationMs.coerceAtLeast(500L) else step.durationMs
+                backend.dispatchTap(pixel, dur, token) { accepted, completed ->
                     val entry = buildEntry(token, step.id, accepted, completed)
                     synchronized(logs) { logs.add(entry) }
                     onStepLogged(entry)

@@ -100,6 +100,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var barCollapsed = false
     private var isRecording = false
     private var lastRecordAtMs = 0L
+    private var lastRecordX = -1f
+    private var lastRecordY = -1f
 
     private var repeatCount = 1
     private var activeMacroId = "default"
@@ -132,18 +134,37 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isRecording || event == null) return
-        if (event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
+        val isClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        val isLongClick = event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+        if (!isClick && !isLongClick) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName) return
         val src = event.source ?: return
         if (src.isPassword) return
 
         val rect = Rect()
-        src.getBoundsInScreen(rect)
+        var node: AccessibilityNodeInfo? = src
+        var depth = 0
+        while (node != null && depth < 4) {
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty) break
+            node = node.parent
+            depth += 1
+        }
         if (rect.isEmpty) return
+
+        val cx = rect.exactCenterX()
+        val cy = rect.exactCenterY()
         val now = SystemClock.elapsedRealtime()
+        if (lastRecordAtMs > 0L && (now - lastRecordAtMs) < 250L &&
+            kotlin.math.abs(cx - lastRecordX) < 24f && kotlin.math.abs(cy - lastRecordY) < 24f
+        ) {
+            return
+        }
         val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 10000L) else 350L
         lastRecordAtMs = now
+        lastRecordX = cx
+        lastRecordY = cy
 
         val bounds = currentBounds()
         val id = nextStepId++
@@ -151,15 +172,18 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val pt = CoordinateTransform.fromPixel(
             id = id,
             order = idx,
-            xPx = rect.exactCenterX(),
-            yPx = rect.exactCenterY(),
+            xPx = cx,
+            yPx = cy,
             bounds = bounds,
         )
-        steps.add(MacroStep(id = id, order = idx, kind = StepKind.TAP, start = pt, durationMs = 60L, delayAfterMs = gap))
+        val kind = if (isLongClick) StepKind.LONG_PRESS else StepKind.TAP
+        val dur = if (isLongClick) 800L else 60L
+        steps.add(MacroStep(id = id, order = idx, kind = kind, start = pt, durationMs = dur, delayAfterMs = gap))
         persistScript()
         mainHandler.post {
             rebuildStepMarkers()
-            updateStatus("녹화 중 (${steps.size}스텝)")
+            val label = if (isLongClick) "롱탭" else "탭"
+            updateStatus("녹화 중 (${steps.size}스텝 · $label)")
         }
     }
 
@@ -263,12 +287,21 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         token: CancellationToken,
         onFinished: (accepted: Boolean, completed: Boolean) -> Unit,
     ) {
+        dispatchTap(point, 60L, token, onFinished)
+    }
+
+    override fun dispatchTap(
+        point: PixelPoint,
+        durationMs: Long,
+        token: CancellationToken,
+        onFinished: (accepted: Boolean, completed: Boolean) -> Unit,
+    ) {
         if (token.isCancelled) {
             onFinished(false, false)
             return
         }
         val path = Path().apply { moveTo(point.xPx, point.yPx) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(20L, 10000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val accepted = dispatchGesture(
             gesture,
@@ -442,14 +475,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         if (stateMachine.state == SessionState.RUNNING) return
         isRecording = !isRecording
         lastRecordAtMs = if (isRecording) SystemClock.elapsedRealtime() else 0L
+        lastRecordX = -1f
+        lastRecordY = -1f
         try {
             val info = serviceInfo
             if (info != null) {
-                info.eventTypes = if (isRecording) {
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED
-                } else {
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                }
+                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                    AccessibilityEvent.TYPE_VIEW_CLICKED or
+                    AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+                info.flags = info.flags or
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 serviceInfo = info
             }
         } catch (_: Exception) {
@@ -458,7 +494,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         (recordBtn?.background as? GradientDrawable)?.setColor(
             if (isRecording) Color.rgb(220, 38, 38) else Color.rgb(88, 28, 135),
         )
-        updateStatus(if (isRecording) "녹화 시작 — 다른 앱에서 터치하면 자동 기록" else "녹화 종료 (총 ${steps.size}개)")
+        updateStatus(if (isRecording) "녹화 시작 — 다른 앱 버튼 탭·길게누르기 자동 기록" else "녹화 종료 (총 ${steps.size}개)")
     }
 
     private fun startExecution(fromIteration: Int = 1, fromIndex: Int = 0) {
@@ -554,6 +590,23 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         persistScript()
         rebuildStepMarkers()
         updateStatus("+탭 #$id 추가 (총 ${steps.size}개)")
+    }
+
+    private fun addLongPressStep() {
+        val bounds = currentBounds()
+        val idx = steps.size
+        val id = nextStepId++
+        val pt = CoordinateTransform.fromPixel(
+            id = id,
+            order = idx,
+            xPx = bounds.widthPx * 0.5f,
+            yPx = bounds.heightPx * (0.30f + (idx % 5) * 0.09f),
+            bounds = bounds,
+        )
+        steps.add(MacroStep(id = id, order = idx, kind = StepKind.LONG_PRESS, start = pt, durationMs = 800L, delayAfterMs = 350L))
+        persistScript()
+        rebuildStepMarkers()
+        updateStatus("+롱탭(800ms) #$id 추가 (총 ${steps.size}개)")
     }
 
     private fun addSwipeStep() {
@@ -739,6 +792,21 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         persistScript()
                     }
                 }
+                StepKind.LONG_PRESS -> {
+                    val norm = step.start ?: return@forEachIndexed
+                    val px = CoordinateTransform.toPixel(norm, bounds)
+                    addMarkerBadge(
+                        label = "${index + 1}L",
+                        colorInt = Color.argb(230, 139, 92, 246),
+                        xPx = px.xPx.toInt(),
+                        yPx = px.yPx.toInt(),
+                        onLongPress = { showStepEditPopup(index) },
+                    ) { newX, newY ->
+                        val updated = CoordinateTransform.fromPixel(step.id, index, newX.toFloat(), newY.toFloat(), currentBounds())
+                        steps[index] = step.copy(start = updated)
+                        persistScript()
+                    }
+                }
                 StepKind.SWIPE -> {
                     val sNorm = step.start ?: return@forEachIndexed
                     val eNorm = step.end ?: return@forEachIndexed
@@ -889,6 +957,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
         val kindLabel = when (step.kind) {
             StepKind.TAP -> "탭"
+            StepKind.LONG_PRESS -> "롱탭(길게)"
             StepKind.SWIPE -> "스와이프"
             StepKind.WAIT -> "대기"
             StepKind.FIND_TAP -> "글자탭"
@@ -1246,6 +1315,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             persistScript()
             showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("+롱탭", Color.rgb(109, 40, 217)) {
+            addLongPressStep()
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         quickRow.addView(makeChip("+뒤로", Color.rgb(51, 65, 85)) {
             val idx = steps.size
             val id = nextStepId++
@@ -1272,6 +1345,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             steps.forEachIndexed { idx, s ->
                 val summary = when (s.kind) {
                     StepKind.TAP -> "#${idx + 1} 탭 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
+                    StepKind.LONG_PRESS -> "#${idx + 1} 롱탭 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
                     StepKind.SWIPE -> "#${idx + 1} 스와이프 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
                     StepKind.WAIT -> "#${idx + 1} 대기 (${s.durationMs}ms)"
                     StepKind.FIND_TAP -> "#${idx + 1} 글자탭 [${s.targetText}]"
@@ -1450,14 +1524,15 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         editRowView = editRow
 
         val btnAddTap = makeChip("+탭", Color.rgb(14, 116, 144)) { addTapStep() }
+        val btnAddLong = makeChip("+롱탭", Color.rgb(109, 40, 217)) { addLongPressStep() }
         val btnAddSwipe = makeChip("+스와", Color.rgb(180, 83, 9)) { addSwipeStep() }
         val btnAddFindTap = makeChip("+글자", Color.rgb(126, 34, 206)) { showAddFindTapPopup() }
         val btnAddText = makeChip("+입력", Color.rgb(2, 132, 199)) { showAddSetTextPopup() }
         val btnList = makeChip("📋목록", Color.rgb(71, 85, 105)) { showStepListPopup() }
 
-        listOf(btnAddTap, btnAddSwipe, btnAddFindTap, btnAddText, btnList).forEachIndexed { idx, v ->
+        listOf(btnAddTap, btnAddLong, btnAddSwipe, btnAddFindTap, btnAddText, btnList).forEachIndexed { idx, v ->
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            if (idx < 4) lp.marginEnd = dp(4)
+            if (idx < 5) lp.marginEnd = dp(3)
             editRow.addView(v, lp)
         }
         root.addView(editRow)
