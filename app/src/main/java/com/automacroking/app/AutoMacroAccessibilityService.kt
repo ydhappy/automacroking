@@ -17,11 +17,13 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
-import android.widget.HorizontalScrollView
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -75,10 +77,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     private var controlBarView: View? = null
     private var statusTextView: TextView? = null
-    private var startStopBtn: Button? = null
-    private var pauseResumeBtn: Button? = null
-    private var repeatCycleBtn: Button? = null
+    private var editRowView: LinearLayout? = null
+    private var collapseBtn: TextView? = null
+    private var startStopBtn: TextView? = null
+    private var pauseResumeBtn: TextView? = null
+    private var repeatCycleBtn: TextView? = null
+    private var editPopupView: View? = null
     private var overlayVisible = false
+    private var barCollapsed = false
 
     private var repeatCount = 1
     private val steps = mutableListOf<MacroStep>()
@@ -141,6 +147,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     fun showControlBar() {
         if (overlayVisible) return
         val bar = buildControlBar()
+        val topOffset = (resources.displayMetrics.density * 48f).toInt()
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -149,8 +156,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 160
+            x = (resources.displayMetrics.density * 8f).toInt()
+            y = topOffset
         }
         try {
             windowManager.addView(bar, params)
@@ -165,6 +172,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     fun hideControlBar() {
         emergencyStop("제어바가 닫혀 실행을 중지했습니다.")
+        dismissStepEditPopup()
         clearStepMarkers()
         controlBarView?.let { view ->
             try {
@@ -537,9 +545,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     val px = CoordinateTransform.toPixel(norm, bounds)
                     addMarkerBadge(
                         label = "${index + 1}",
-                        colorInt = Color.argb(225, 14, 165, 233),
+                        colorInt = Color.argb(230, 14, 165, 233),
                         xPx = px.xPx.toInt(),
                         yPx = px.yPx.toInt(),
+                        onLongPress = { showStepEditPopup(index) },
                     ) { newX, newY ->
                         val updated = CoordinateTransform.fromPixel(step.id, index, newX.toFloat(), newY.toFloat(), currentBounds())
                         steps[index] = step.copy(start = updated)
@@ -553,9 +562,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     val ePx = CoordinateTransform.toPixel(eNorm, bounds)
                     addMarkerBadge(
                         label = "${index + 1}S",
-                        colorInt = Color.argb(225, 245, 158, 11),
+                        colorInt = Color.argb(230, 245, 158, 11),
                         xPx = sPx.xPx.toInt(),
                         yPx = sPx.yPx.toInt(),
+                        onLongPress = { showStepEditPopup(index) },
                     ) { newX, newY ->
                         val updated = CoordinateTransform.fromPixel(step.id, index, newX.toFloat(), newY.toFloat(), currentBounds())
                         steps[index] = step.copy(start = updated)
@@ -563,9 +573,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     }
                     addMarkerBadge(
                         label = "${index + 1}E",
-                        colorInt = Color.argb(225, 234, 88, 12),
+                        colorInt = Color.argb(230, 234, 88, 12),
                         xPx = ePx.xPx.toInt(),
                         yPx = ePx.yPx.toInt(),
+                        onLongPress = { showStepEditPopup(index) },
                     ) { newX, newY ->
                         val updated = CoordinateTransform.fromPixel(step.id, index, newX.toFloat(), newY.toFloat(), currentBounds())
                         steps[index] = step.copy(end = updated)
@@ -577,23 +588,27 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
     }
 
+    private fun dp(value: Int): Int = (resources.displayMetrics.density * value).toInt().coerceAtLeast(1)
+
     private fun addMarkerBadge(
         label: String,
         colorInt: Int,
         xPx: Int,
         yPx: Int,
+        onLongPress: () -> Unit,
         onMoved: (centerX: Int, centerY: Int) -> Unit,
     ) {
-        val size = (resources.displayMetrics.density * 36f).toInt().coerceAtLeast(72)
+        val size = dp(40)
         val badge = TextView(this).apply {
             text = label
             setTextColor(Color.WHITE)
             textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(colorInt)
-                setStroke(3, Color.WHITE)
+                setStroke(dp(2), Color.WHITE)
             }
         }
         val params = WindowManager.LayoutParams(
@@ -607,27 +622,53 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             x = (xPx - size / 2).coerceAtLeast(0)
             y = (yPx - size / 2).coerceAtLeast(0)
         }
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
         var startX = 0
         var startY = 0
         var touchX = 0f
         var touchY = 0f
+        var moved = false
+        var longPressed = false
+        val longPressRunnable = Runnable {
+            if (!moved) {
+                longPressed = true
+                onLongPress()
+            }
+        }
         badge.setOnTouchListener { v, ev ->
             val lp = v.layoutParams as? WindowManager.LayoutParams ?: return@setOnTouchListener false
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = lp.x; startY = lp.y; touchX = ev.rawX; touchY = ev.rawY; true
+                    startX = lp.x; startY = lp.y; touchX = ev.rawX; touchY = ev.rawY
+                    moved = false
+                    longPressed = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    mainHandler.postDelayed(longPressRunnable, longPressTimeout)
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = (startX + (ev.rawX - touchX).toInt()).coerceAtLeast(0)
-                    lp.y = (startY + (ev.rawY - touchY).toInt()).coerceAtLeast(0)
-                    try {
-                        windowManager.updateViewLayout(v, lp)
-                    } catch (_: Exception) {
+                    val dx = ev.rawX - touchX
+                    val dy = ev.rawY - touchY
+                    if (!moved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
+                        moved = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                    }
+                    if (moved && !longPressed) {
+                        lp.x = (startX + dx.toInt()).coerceAtLeast(0)
+                        lp.y = (startY + dy.toInt()).coerceAtLeast(0)
+                        try {
+                            windowManager.updateViewLayout(v, lp)
+                        } catch (_: Exception) {
+                        }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    onMoved(lp.x + size / 2, lp.y + size / 2)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (!longPressed && ev.action == MotionEvent.ACTION_UP) {
+                        onMoved(lp.x + size / 2, lp.y + size / 2)
+                    }
                     true
                 }
                 else -> false
@@ -638,6 +679,156 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             markerViews.add(badge)
         } catch (_: Exception) {
         }
+    }
+
+    private fun showStepEditPopup(stepIndex: Int) {
+        if (stepIndex !in steps.indices) return
+        if (stateMachine.state == SessionState.RUNNING) return
+        dismissStepEditPopup()
+        val step = steps[stepIndex]
+
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setOnClickListener { dismissStepEditPopup() }
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 30, 46))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(180, 56, 189, 248))
+            }
+            setOnClickListener { /* consume click inside card */ }
+        }
+
+        val kindLabel = when (step.kind) {
+            StepKind.TAP -> "탭"
+            StepKind.SWIPE -> "스와이프"
+            StepKind.WAIT -> "대기"
+            StepKind.FIND_TAP -> "글자탭"
+        }
+        card.addView(TextView(this).apply {
+            text = "스텝 #${stepIndex + 1} · $kindLabel 설정"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+
+        val labelDuration = TextView(this).apply {
+            text = "유지/터치 시간 (ms)"
+            setTextColor(Color.rgb(203, 213, 225))
+            textSize = 12f
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        val editDuration = EditText(this).apply {
+            setText(step.durationMs.toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.rgb(38, 46, 66))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        card.addView(labelDuration)
+        card.addView(editDuration)
+
+        val labelDelay = TextView(this).apply {
+            text = "실행 후 대기 시간 (ms)"
+            setTextColor(Color.rgb(203, 213, 225))
+            textSize = 12f
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        val editDelay = EditText(this).apply {
+            setText(step.delayAfterMs.toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.rgb(38, 46, 66))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        card.addView(labelDelay)
+        card.addView(editDelay)
+
+        val orderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        orderRow.addView(makeChip("▲ 앞으로", Color.rgb(51, 65, 85)) {
+            if (stepIndex > 0) {
+                val movedStep = steps.removeAt(stepIndex)
+                steps.add(stepIndex - 1, movedStep)
+                persistScript()
+                rebuildStepMarkers()
+                dismissStepEditPopup()
+                updateStatus("스텝 순서 앞으로 이동")
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+
+        orderRow.addView(makeChip("▼ 뒤로", Color.rgb(51, 65, 85)) {
+            if (stepIndex < steps.lastIndex) {
+                val movedStep = steps.removeAt(stepIndex)
+                steps.add(stepIndex + 1, movedStep)
+                persistScript()
+                rebuildStepMarkers()
+                dismissStepEditPopup()
+                updateStatus("스텝 순서 뒤로 이동")
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+
+        orderRow.addView(makeChip("삭제", Color.rgb(185, 28, 28)) {
+            steps.removeAt(stepIndex)
+            persistScript()
+            rebuildStepMarkers()
+            dismissStepEditPopup()
+            updateStatus("스텝 #${stepIndex + 1} 삭제 (남은 ${steps.size}개)")
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(orderRow)
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        actionRow.addView(makeChip("취소", Color.rgb(71, 85, 105)) {
+            dismissStepEditPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+
+        actionRow.addView(makeChip("저장", Color.rgb(14, 165, 233)) {
+            val newDur = editDuration.text.toString().toLongOrNull()?.coerceIn(10L, 10000L) ?: step.durationMs
+            val newDelay = editDelay.text.toString().toLongOrNull()?.coerceIn(0L, 60000L) ?: step.delayAfterMs
+            steps[stepIndex] = step.copy(durationMs = newDur, delayAfterMs = newDelay)
+            persistScript()
+            dismissStepEditPopup()
+            updateStatus("스텝 #${stepIndex + 1} 저장 (${newDur}ms / 대기 ${newDelay}ms)")
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(actionRow)
+
+        val cardLp = FrameLayout.LayoutParams(dp(290), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        scrim.addView(card, cardLp)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        try {
+            windowManager.addView(scrim, params)
+            editPopupView = scrim
+        } catch (e: Exception) {
+            Toast.makeText(this, "수정 팝업 표시 실패: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun dismissStepEditPopup() {
+        editPopupView?.let { v ->
+            try {
+                windowManager.removeView(v)
+            } catch (_: Exception) {
+            }
+        }
+        editPopupView = null
     }
 
     private fun setMarkersTouchable(touchable: Boolean) {
@@ -665,86 +856,119 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         markerViews.clear()
     }
 
+    private fun makeChip(
+        label: String,
+        bgColor: Int,
+        textColor: Int = Color.WHITE,
+        onClick: () -> Unit,
+    ): TextView = TextView(this).apply {
+        text = label
+        setTextColor(textColor)
+        textSize = 12f
+        setTypeface(null, android.graphics.Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), dp(7), dp(10), dp(7))
+        background = GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadius = dp(10).toFloat()
+        }
+        setOnClickListener { onClick() }
+    }
+
     private fun buildControlBar(): View {
+        val barWidth = (resources.displayMetrics.widthPixels - dp(16)).coerceAtMost(dp(380))
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 14, 20, 14)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            minimumWidth = barWidth
             background = GradientDrawable().apply {
-                setColor(Color.argb(232, 18, 24, 38))
-                cornerRadius = 28f
-                setStroke(2, Color.argb(140, 56, 189, 248))
+                setColor(Color.argb(236, 18, 24, 38))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.argb(150, 56, 189, 248))
             }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
         val status = TextView(this).apply {
-            text = "대기 중 (스텝 ${steps.size}개 · ${repeatLabel()})"
-            setTextColor(Color.WHITE)
-            textSize = 12f
+            text = "⋮⋮ 대기 중 (스텝 ${steps.size}개 · ${repeatLabel()})"
+            setTextColor(Color.rgb(226, 232, 240))
+            textSize = 11.5f
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         statusTextView = status
-        root.addView(status)
 
-        val scroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
+        val btnCollapse = makeChip(if (barCollapsed) "▸" else "▾", Color.rgb(51, 65, 85)) {
+            barCollapsed = !barCollapsed
+            editRowView?.visibility = if (barCollapsed) View.GONE else View.VISIBLE
+            collapseBtn?.text = if (barCollapsed) "▸" else "▾"
         }
-        val row = LinearLayout(this).apply {
+        collapseBtn = btnCollapse
+
+        val btnClose = makeChip("✕", Color.rgb(71, 85, 105)) {
+            hideControlBar()
+        }
+
+        headerRow.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        headerRow.addView(btnCollapse, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        headerRow.addView(btnClose, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(headerRow)
+
+        val runRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
         }
-
-        val btnStartStop = Button(this).apply {
-            text = "시작"
-            setOnClickListener {
-                if (stateMachine.state == SessionState.RUNNING || stateMachine.state == SessionState.PAUSED) {
-                    emergencyStop("사용자 중지")
-                } else {
-                    startExecution()
-                }
+        val btnStartStop = makeChip("▶ 시작", Color.rgb(22, 163, 74)) {
+            if (stateMachine.state == SessionState.RUNNING || stateMachine.state == SessionState.PAUSED) {
+                emergencyStop("사용자 중지")
+            } else {
+                startExecution()
             }
         }
-        val btnPause = Button(this).apply {
-            text = "일시정지"
-            setOnClickListener { togglePauseResume() }
+        val btnPause = makeChip("⏸ 정지", Color.rgb(71, 85, 105)) {
+            togglePauseResume()
         }
-        val btnAddTap = Button(this).apply {
-            text = "+탭"
-            setOnClickListener { addTapStep() }
+        val btnRepeat = makeChip(repeatLabel(), Color.rgb(51, 65, 85)) {
+            cycleRepeatCount()
         }
-        val btnAddSwipe = Button(this).apply {
-            text = "+스와이프"
-            setOnClickListener { addSwipeStep() }
-        }
-        val btnAddWait = Button(this).apply {
-            text = "+대기"
-            setOnClickListener { addWaitStep() }
-        }
-        val btnAddFindTap = Button(this).apply {
-            text = "+글자탭"
-            setOnClickListener { addFindTapStep() }
-        }
-        val btnRemove = Button(this).apply {
-            text = "-삭제"
-            setOnClickListener { removeLastStep() }
-        }
-        val btnRepeat = Button(this).apply {
-            text = repeatLabel()
-            setOnClickListener { cycleRepeatCount() }
-        }
-        val btnEmergency = Button(this).apply {
-            text = "긴급중지"
-            setOnClickListener { emergencyStop("긴급 중지 실행됨") }
-        }
-        val btnClose = Button(this).apply {
-            text = "✕"
-            setOnClickListener { hideControlBar() }
+        val btnEmergency = makeChip("🛑 긴급중지", Color.rgb(185, 28, 28)) {
+            emergencyStop("긴급 중지 실행됨")
         }
 
         startStopBtn = btnStartStop
         pauseResumeBtn = btnPause
         repeatCycleBtn = btnRepeat
-        listOf(btnStartStop, btnPause, btnAddTap, btnAddSwipe, btnAddWait, btnAddFindTap, btnRemove, btnRepeat, btnEmergency, btnClose)
-            .forEach { row.addView(it) }
-        scroller.addView(row)
-        root.addView(scroller)
+
+        listOf(btnStartStop, btnPause, btnRepeat, btnEmergency).forEachIndexed { idx, v ->
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            if (idx < 3) lp.marginEnd = dp(4)
+            runRow.addView(v, lp)
+        }
+        root.addView(runRow)
+
+        val editRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(5), 0, 0)
+            visibility = if (barCollapsed) View.GONE else View.VISIBLE
+        }
+        editRowView = editRow
+
+        val btnAddTap = makeChip("+탭", Color.rgb(14, 116, 144)) { addTapStep() }
+        val btnAddSwipe = makeChip("+스와이프", Color.rgb(180, 83, 9)) { addSwipeStep() }
+        val btnAddWait = makeChip("+대기", Color.rgb(79, 70, 229)) { addWaitStep() }
+        val btnAddFindTap = makeChip("+글자", Color.rgb(126, 34, 206)) { addFindTapStep() }
+        val btnRemove = makeChip("-삭제", Color.rgb(100, 116, 139)) { removeLastStep() }
+
+        listOf(btnAddTap, btnAddSwipe, btnAddWait, btnAddFindTap, btnRemove).forEachIndexed { idx, v ->
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            if (idx < 4) lp.marginEnd = dp(4)
+            editRow.addView(v, lp)
+        }
+        root.addView(editRow)
 
         var startX = 0
         var startY = 0
@@ -757,8 +981,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     startX = lp.x; startY = lp.y; touchX = ev.rawX; touchY = ev.rawY; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = startX + (ev.rawX - touchX).toInt()
-                    lp.y = startY + (ev.rawY - touchY).toInt()
+                    lp.x = (startX + (ev.rawX - touchX).toInt()).coerceAtLeast(0)
+                    lp.y = (startY + (ev.rawY - touchY).toInt()).coerceAtLeast(0)
                     try {
                         windowManager.updateViewLayout(root, lp)
                     } catch (_: Exception) {
@@ -774,13 +998,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private fun refreshButtons() {
         val running = stateMachine.state == SessionState.RUNNING
         val paused = stateMachine.state == SessionState.PAUSED
-        startStopBtn?.text = if (running || paused) "중지" else "시작"
-        pauseResumeBtn?.text = if (paused) "재개" else "일시정지"
+        startStopBtn?.text = if (running || paused) "■ 중지" else "▶ 시작"
+        (startStopBtn?.background as? GradientDrawable)?.setColor(
+            if (running || paused) Color.rgb(220, 38, 38) else Color.rgb(22, 163, 74),
+        )
+        pauseResumeBtn?.text = if (paused) "▶ 재개" else "⏸ 정지"
         pauseResumeBtn?.isEnabled = running || paused
+        pauseResumeBtn?.alpha = if (running || paused) 1.0f else 0.5f
     }
 
     private fun updateStatus(msg: String) {
-        statusTextView?.text = msg
+        statusTextView?.text = "⋮⋮ $msg"
     }
 
     private fun repeatLabel(): String = when (repeatCount) {
