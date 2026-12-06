@@ -69,6 +69,8 @@ interface GestureBackend {
         step: MacroStep,
         iteration: Int,
     ): ResultStatus = ResultStatus.UNSUPPORTED
+
+    fun performGlobalActionStep(actionName: String): Boolean = false
 }
 
 /**
@@ -264,6 +266,73 @@ class SequentialGestureRunner(
                 onStepLogged(entry)
                 advance()
             }
+
+            StepKind.WAIT_FOR_TEXT -> {
+                waitForTextLoop(
+                    step = step,
+                    bounds = bounds,
+                    token = token,
+                    elapsedMs = 0L,
+                    timeoutMs = step.durationMs.coerceIn(500L, 30000L),
+                    onDone = { found ->
+                        val entry = GestureLogEntry(
+                            sessionId = token.sessionId,
+                            pointId = step.id,
+                            dispatchAccepted = found,
+                            result = if (found) ResultStatus.SUCCESS else ResultStatus.TIMEOUT,
+                            note = if (found) "조건 글자 '${step.targetText}' 확인됨" else "조건 대기 타임아웃 '${step.targetText}'",
+                        )
+                        synchronized(logs) { logs.add(entry) }
+                        onStepLogged(entry)
+                        if (found) {
+                            advance()
+                        } else {
+                            onAllDone()
+                        }
+                    },
+                )
+            }
+
+            StepKind.GLOBAL_ACTION -> {
+                val ok = backend.performGlobalActionStep(step.targetText)
+                val entry = GestureLogEntry(
+                    sessionId = token.sessionId,
+                    pointId = step.id,
+                    dispatchAccepted = ok,
+                    result = if (ok) ResultStatus.SUCCESS else ResultStatus.FAILED,
+                    note = "시스템 동작 '${step.targetText}' ${if (ok) "실행" else "실패"}",
+                )
+                synchronized(logs) { logs.add(entry) }
+                onStepLogged(entry)
+                advance()
+            }
+        }
+    }
+
+    private fun waitForTextLoop(
+        step: MacroStep,
+        bounds: ScreenBounds,
+        token: CancellationToken,
+        elapsedMs: Long,
+        timeoutMs: Long,
+        onDone: (Boolean) -> Unit,
+    ) {
+        if (token.isCancelled) {
+            onDone(false)
+            return
+        }
+        val hit = backend.findTextCenter(step.targetText, step.id, bounds)
+        if (hit != null) {
+            onDone(true)
+            return
+        }
+        if (elapsedMs >= timeoutMs) {
+            onDone(false)
+            return
+        }
+        val interval = 500L
+        backend.scheduleDelay(interval, token) {
+            waitForTextLoop(step, bounds, token, elapsedMs + interval, timeoutMs, onDone)
         }
     }
 

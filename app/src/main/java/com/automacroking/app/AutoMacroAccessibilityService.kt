@@ -1,6 +1,7 @@
 package com.automacroking.app
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,6 +16,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -91,10 +93,13 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var collapseBtn: TextView? = null
     private var startStopBtn: TextView? = null
     private var pauseResumeBtn: TextView? = null
+    private var recordBtn: TextView? = null
     private var repeatCycleBtn: TextView? = null
     private var editPopupView: View? = null
     private var overlayVisible = false
     private var barCollapsed = false
+    private var isRecording = false
+    private var lastRecordAtMs = 0L
 
     private var repeatCount = 1
     private var activeMacroId = "default"
@@ -126,7 +131,36 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // S3에서는 창 내용을 수집하지 않는다.
+        if (!isRecording || event == null) return
+        if (event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName) return
+        val src = event.source ?: return
+        if (src.isPassword) return
+
+        val rect = Rect()
+        src.getBoundsInScreen(rect)
+        if (rect.isEmpty) return
+        val now = SystemClock.elapsedRealtime()
+        val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 10000L) else 350L
+        lastRecordAtMs = now
+
+        val bounds = currentBounds()
+        val id = nextStepId++
+        val idx = steps.size
+        val pt = CoordinateTransform.fromPixel(
+            id = id,
+            order = idx,
+            xPx = rect.exactCenterX(),
+            yPx = rect.exactCenterY(),
+            bounds = bounds,
+        )
+        steps.add(MacroStep(id = id, order = idx, kind = StepKind.TAP, start = pt, durationMs = 60L, delayAfterMs = gap))
+        persistScript()
+        mainHandler.post {
+            rebuildStepMarkers()
+            updateStatus("녹화 중 (${steps.size}스텝)")
+        }
     }
 
     override fun onInterrupt() {
@@ -392,6 +426,39 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             return null
         }
         return walk(root, 0)
+    }
+
+    override fun performGlobalActionStep(actionName: String): Boolean {
+        val code = when (actionName.uppercase()) {
+            "BACK" -> GLOBAL_ACTION_BACK
+            "HOME" -> GLOBAL_ACTION_HOME
+            "RECENTS" -> GLOBAL_ACTION_RECENTS
+            else -> return false
+        }
+        return performGlobalAction(code)
+    }
+
+    private fun toggleRecording() {
+        if (stateMachine.state == SessionState.RUNNING) return
+        isRecording = !isRecording
+        lastRecordAtMs = if (isRecording) SystemClock.elapsedRealtime() else 0L
+        try {
+            val info = serviceInfo
+            if (info != null) {
+                info.eventTypes = if (isRecording) {
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED
+                } else {
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                }
+                serviceInfo = info
+            }
+        } catch (_: Exception) {
+        }
+        recordBtn?.text = if (isRecording) "■ 녹화중" else "● 녹화"
+        (recordBtn?.background as? GradientDrawable)?.setColor(
+            if (isRecording) Color.rgb(220, 38, 38) else Color.rgb(88, 28, 135),
+        )
+        updateStatus(if (isRecording) "녹화 시작 — 다른 앱에서 터치하면 자동 기록" else "녹화 종료 (총 ${steps.size}개)")
     }
 
     private fun startExecution(fromIteration: Int = 1, fromIndex: Int = 0) {
@@ -700,7 +767,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         persistScript()
                     }
                 }
-                StepKind.WAIT, StepKind.FIND_TAP, StepKind.SET_TEXT -> {}
+                StepKind.WAIT, StepKind.FIND_TAP, StepKind.SET_TEXT, StepKind.WAIT_FOR_TEXT, StepKind.GLOBAL_ACTION -> {}
             }
         }
     }
@@ -826,6 +893,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             StepKind.WAIT -> "대기"
             StepKind.FIND_TAP -> "글자탭"
             StepKind.SET_TEXT -> "텍스트입력"
+            StepKind.WAIT_FOR_TEXT -> "조건대기"
+            StepKind.GLOBAL_ACTION -> "시스템동작"
         }
         card.addView(TextView(this).apply {
             text = "스텝 #${stepIndex + 1} · $kindLabel 설정"
@@ -1165,11 +1234,26 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        quickRow.addView(makeChip("+대기 1초", Color.rgb(79, 70, 229)) {
+        quickRow.addView(makeChip("+대기", Color.rgb(79, 70, 229)) {
             addWaitStep()
             showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        quickRow.addView(makeChip("-마지막 삭제", Color.rgb(185, 28, 28)) {
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("+조건대기", Color.rgb(14, 116, 144)) {
+            val q = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TARGET_TEXT, "확인") ?: "확인"
+            val idx = steps.size
+            val id = nextStepId++
+            steps.add(MacroStep(id = id, order = idx, kind = StepKind.WAIT_FOR_TEXT, durationMs = 10000L, delayAfterMs = 300L, targetText = q))
+            persistScript()
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("+뒤로", Color.rgb(51, 65, 85)) {
+            val idx = steps.size
+            val id = nextStepId++
+            steps.add(MacroStep(id = id, order = idx, kind = StepKind.GLOBAL_ACTION, durationMs = 60L, delayAfterMs = 350L, targetText = "BACK"))
+            persistScript()
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("-삭제", Color.rgb(185, 28, 28)) {
             removeLastStep()
             showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -1192,6 +1276,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     StepKind.WAIT -> "#${idx + 1} 대기 (${s.durationMs}ms)"
                     StepKind.FIND_TAP -> "#${idx + 1} 글자탭 [${s.targetText}]"
                     StepKind.SET_TEXT -> "#${idx + 1} 입력 [${s.textMode}] ${s.targetText}"
+                    StepKind.WAIT_FOR_TEXT -> "#${idx + 1} 조건대기 [${s.targetText}] (${s.durationMs}ms)"
+                    StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [${s.targetText}]"
                 }
                 val item = makeChip(summary, Color.rgb(38, 46, 66)) {
                     showStepEditPopup(idx)
@@ -1334,20 +1420,24 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val btnPause = makeChip("⏸ 정지", Color.rgb(71, 85, 105)) {
             togglePauseResume()
         }
+        val btnRecord = makeChip(if (isRecording) "■ 녹화중" else "● 녹화", if (isRecording) Color.rgb(220, 38, 38) else Color.rgb(88, 28, 135)) {
+            toggleRecording()
+        }
         val btnRepeat = makeChip(repeatLabel(), Color.rgb(51, 65, 85)) {
             cycleRepeatCount()
         }
-        val btnEmergency = makeChip("🛑 긴급중지", Color.rgb(185, 28, 28)) {
+        val btnEmergency = makeChip("🛑 긴급", Color.rgb(185, 28, 28)) {
             emergencyStop("긴급 중지 실행됨")
         }
 
         startStopBtn = btnStartStop
         pauseResumeBtn = btnPause
+        recordBtn = btnRecord
         repeatCycleBtn = btnRepeat
 
-        listOf(btnStartStop, btnPause, btnRepeat, btnEmergency).forEachIndexed { idx, v ->
+        listOf(btnStartStop, btnPause, btnRecord, btnRepeat, btnEmergency).forEachIndexed { idx, v ->
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            if (idx < 3) lp.marginEnd = dp(4)
+            if (idx < 4) lp.marginEnd = dp(3)
             runRow.addView(v, lp)
         }
         root.addView(runRow)

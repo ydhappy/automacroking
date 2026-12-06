@@ -8,6 +8,8 @@ enum class StepKind {
     WAIT,
     FIND_TAP,
     SET_TEXT,
+    WAIT_FOR_TEXT,
+    GLOBAL_ACTION,
 }
 
 data class MacroStep(
@@ -74,7 +76,7 @@ object MacroScriptCodec {
         val repeat = Regex(""""repeat"\s*:\s*(\d+)""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
         val stepRegex = Regex(
-            """\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"kind"\s*:\s*"(TAP|SWIPE|WAIT|FIND_TAP|SET_TEXT)"\s*,\s*"pid"\s*:\s*(\d+)\s*,\s*"sx"\s*:\s*([0-9.]+)\s*,\s*"sy"\s*:\s*([0-9.]+)\s*,\s*"ex"\s*:\s*([0-9.]+)\s*,\s*"ey"\s*:\s*([0-9.]+)\s*,\s*"dur"\s*:\s*(\d+)\s*,\s*"delay"\s*:\s*(\d+)(?:\s*,\s*"txt"\s*:\s*"([^"]*)")?(?:\s*,\s*"tmode"\s*:\s*"([^"]*)")?(?:\s*,\s*"ftxt"\s*:\s*"([^"]*)")?\s*\}""",
+            """\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"kind"\s*:\s*"(TAP|SWIPE|WAIT|FIND_TAP|SET_TEXT|WAIT_FOR_TEXT|GLOBAL_ACTION)"\s*,\s*"pid"\s*:\s*(\d+)\s*,\s*"sx"\s*:\s*([0-9.]+)\s*,\s*"sy"\s*:\s*([0-9.]+)\s*,\s*"ex"\s*:\s*([0-9.]+)\s*,\s*"ey"\s*:\s*([0-9.]+)\s*,\s*"dur"\s*:\s*(\d+)\s*,\s*"delay"\s*:\s*(\d+)(?:\s*,\s*"txt"\s*:\s*"([^"]*)")?(?:\s*,\s*"tmode"\s*:\s*"([^"]*)")?(?:\s*,\s*"ftxt"\s*:\s*"([^"]*)")?\s*\}""",
         )
         val steps = stepRegex.findAll(raw).map { m ->
             val sid = m.groupValues[1].toInt()
@@ -94,7 +96,7 @@ object MacroScriptCodec {
                 id = sid,
                 order = order,
                 kind = kind,
-                start = if (kind == StepKind.WAIT || kind == StepKind.FIND_TAP || kind == StepKind.SET_TEXT) null else NormalizedPoint(pid, order, sx, sy),
+                start = if (kind == StepKind.TAP || kind == StepKind.SWIPE) NormalizedPoint(pid, order, sx, sy) else null,
                 end = if (kind == StepKind.SWIPE) NormalizedPoint(pid, order, ex, ey) else null,
                 durationMs = dur,
                 delayAfterMs = delay,
