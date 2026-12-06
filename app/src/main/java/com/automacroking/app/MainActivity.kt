@@ -3,11 +3,14 @@ package com.automacroking.app
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -23,6 +26,8 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusView: TextView
+    private lateinit var permissionGuideLayout: LinearLayout
+    private lateinit var btnAppDetails: Button
     private lateinit var btnSettings: Button
     private lateinit var btnToggleOverlay: Button
 
@@ -34,6 +39,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusView = findViewById(R.id.text_accessibility_status)
+        permissionGuideLayout = findViewById(R.id.layout_permission_guide)
+        btnAppDetails = findViewById(R.id.btn_app_details)
         btnSettings = findViewById(R.id.btn_accessibility_settings)
         btnToggleOverlay = findViewById(R.id.btn_toggle_overlay)
 
@@ -43,6 +50,10 @@ class MainActivity : AppCompatActivity() {
             packageInfo.versionName.orEmpty(),
             packageInfo.longVersionCode,
         )
+
+        btnAppDetails.setOnClickListener {
+            openAppDetailsSettings()
+        }
 
         btnSettings.setOnClickListener {
             openAccessibilitySettings()
@@ -87,22 +98,32 @@ class MainActivity : AppCompatActivity() {
         }
         if (!autoPromptedInSession) {
             autoPromptedInSession = true
-            openAccessibilitySettings()
+            if (isLikelySideloadedOnAndroid13Plus()) {
+                showRestrictedSettingsGuide()
+            } else {
+                openAccessibilitySettings()
+            }
+        }
+    }
+
+    private fun isLikelySideloadedOnAndroid13Plus(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return try {
+            val installer = packageManager.getInstallSourceInfo(packageName).installingPackageName
+            installer != "com.android.vending"
+        } catch (_: Exception) {
+            true
         }
     }
 
     private fun openAccessibilitySettings() {
         waitingReturnFromSettings = true
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        startActivity(intent)
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
     private fun openAppDetailsSettings() {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
     }
@@ -128,8 +149,9 @@ class MainActivity : AppCompatActivity() {
         statusView.text = when {
             connected && !reason.isNullOrBlank() -> "접근성 연결됨 · 최근 알림: $reason"
             connected -> "접근성 서비스 연결됨 (플로팅 제어바 사용 가능)"
-            else -> "접근성 서비스 미연결 — 설정에서 '오토매크로킹'을 켜 주세요."
+            else -> "접근성 서비스 미연결 — 아래 1단계·2단계 순서대로 허용해 주세요."
         }
+        permissionGuideLayout.visibility = if (connected) View.GONE else View.VISIBLE
         btnToggleOverlay.isEnabled = connected
         val shown = AutoMacroAccessibilityService.instance?.isOverlayShown() == true
         btnToggleOverlay.setText(
