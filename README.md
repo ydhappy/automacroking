@@ -12,9 +12,18 @@
 | 기반 선정 ADR | 완료 | [docs/adr-001-base-selection.md](docs/adr-001-base-selection.md) |
 | 오픈소스 고정 목록 | 완료 | [docs/upstream-lock.md](docs/upstream-lock.md) |
 | 기준 빌드 (test·lint·assembleDebug) | 완료 | 로컬 JDK 17 + Android SDK 35, 단위 테스트 58개 통과 |
-| CI green + Debug APK 아티팩트 | 완료 | GitHub Actions `Android CI` |
+| CI green + Debug APK 아티팩트 | 완료 | [Android CI #1 성공 (2c9e0d0)](https://github.com/ydhappy/automacroking/actions/runs/47626645748) · 아티팩트 `android-debug-2c9e0d0…` (5.0 MB) |
 | 매크로 기능 (P0/P1) | 미구현 | [docs/requirements-trace.md](docs/requirements-trace.md) |
 | 실기기 검증 | 미수행 | CI 러너만으로 실기기 검증을 대체하지 않는다 |
+
+## 검증 기록
+
+| 날짜 | 대상 | 결과 |
+| --- | --- | --- |
+| 2026-12-06 | 로컬 `./gradlew test lint assembleDebug` (JDK 17.0.21.1, SDK 35) | BUILD SUCCESSFUL · 단위 테스트 58개(실패 0) · lint 오류 0, 경고 10 |
+| 2026-12-06 | GitHub Actions [run 47626645748](https://github.com/ydhappy/automacroking/actions/runs/47626645748) (`main` @ `2c9e0d0`) | success · Debug APK 아티팩트 `android-debug-2c9e0d0…`(5,050,463 bytes) · 리포트 아티팩트 |
+
+실기기 설치는 아직 검증하지 않았다. debug APK는 검증용이며 릴리스가 아니다.
 
 ## 요구 환경
 

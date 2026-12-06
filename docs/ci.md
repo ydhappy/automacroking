@@ -18,17 +18,21 @@
 
 | Action | 버전 | 커밋 SHA |
 | --- | --- | --- |
-| `actions/checkout` | v4 | `11d5960a326750d5838078e36cf38b85af677262` |
-| `actions/setup-java` | v4 | `cf277c60eb25467037889841efdb72551f06f6c3` |
-| `gradle/actions/setup-gradle` | v4 | `48b5f213c81028ace310571dc5ec0fbbca0b2947` |
-| `actions/upload-artifact` | v4 | `ea165f8d65b6e75b540449e92b4886f43607fa02` |
-| `actions/download-artifact` | v4 | `d3f86a106a0bac45b974a628896c90dbdf5c8093` |
+| `actions/checkout` | v5 | `fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09` |
+| `actions/setup-java` | v5 | `b6effb05e454b25005698d916606bdc6ffcbf961` |
+| `gradle/actions/setup-gradle` | v5 | `0723195856401067f7a2779048b490ace7a47d7c` |
+| `actions/upload-artifact` | v5 | `330a01c490aca151604b8cf639adc76d48f6c5d4` |
+| `actions/download-artifact` | v5 | `634f93cb2916e3fdff6788551b99b062d0335ce0` |
 
 태그가 아니라 SHA를 쓰는 이유: 태그는 이동할 수 있어, 같은 워크플로가 어제와 다른 코드를 실행할 수 있다. 올릴 때는 공식 릴리스 노트를 확인하고 SHA를 교체한다.
 
 ### `vars.JAVA_VERSION`을 쓰지 않는 이유
 
 지시서의 CI 초안은 `java-version: ${{ vars.JAVA_VERSION }}`을 전제한다. 저장소 변수를 만들려면 관리자 권한이 필요하고, 변수가 비어 있으면 워크플로가 조용히 실패한다. S0에서는 **JDK 17을 워크플로에 직접 고정**했다. 저장소 변수로 운영하려면 `Settings → Secrets and variables → Actions → Variables`에 `JAVA_VERSION=17`을 만든 뒤 `${{ vars.JAVA_VERSION }}`으로 바꾸고, 이 문서를 갱신한다.
+
+### SDK 라이선스
+
+GitHub 호스팅 러너는 Android SDK 라이선스가 미리 수락된 상태로 제공된다. 그래서 워크플로에서 `sdkmanager --licenses`를 따로 실행하지 않는다. `yes | sdkmanager --licenses` 형태는 `set -o pipefail`에서 `yes`가 SIGPIPE로 끝나며 exit 1이 되는 일이 있어(2026-12-06 첫 CI 실행에서 확인) 쓰지 않는다. 다른 러너를 쓸 때는 라이선스 수락을 별도 단계로 명시하고, 그 단계의 실패를 숨기지 않는다.
 
 ### 아티팩트
 
