@@ -68,6 +68,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var pauseResumeBtn: Button? = null
     private var overlayVisible = false
 
+    private var repeatCount = 1
+    private var repeatCycleBtn: Button? = null
     private val savedPoints = mutableListOf<NormalizedPoint>()
     private var nextPointId = 1
 
@@ -336,6 +338,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             text = "+지점"
             setOnClickListener { addDefaultPoint() }
         }
+        val btnRemove = Button(this).apply {
+            text = "-지점"
+            setOnClickListener { removeLastPoint() }
+        }
+        val btnRepeat = Button(this).apply {
+            text = repeatLabel()
+            setOnClickListener { cycleRepeatCount() }
+        }
         val btnEmergency = Button(this).apply {
             text = "긴급중지"
             setOnClickListener { emergencyStop("긴급 중지 실행됨") }
@@ -347,7 +357,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
         startStopBtn = btnStartStop
         pauseResumeBtn = btnPause
-        listOf(btnStartStop, btnPause, btnAdd, btnEmergency, btnClose).forEach { row.addView(it) }
+        repeatCycleBtn = btnRepeat
+        listOf(btnStartStop, btnPause, btnAdd, btnRemove, btnRepeat, btnEmergency, btnClose).forEach { row.addView(it) }
         root.addView(row)
 
         // 드래그 이동 지원
@@ -383,5 +394,30 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     private fun updateStatus(msg: String) {
         statusTextView?.text = msg
+    }
+
+    private fun removeLastPoint() {
+        if (savedPoints.isEmpty()) {
+            updateStatus("삭제할 지점이 없습니다.")
+            return
+        }
+        val removed = savedPoints.removeAt(savedPoints.lastIndex)
+        persistPoints()
+        updateStatus("지점 #${removed.id} 삭제 (남은 ${savedPoints.size}개)")
+    }
+
+    private fun repeatLabel(): String = when (repeatCount) {
+        0 -> "반복 ∞"
+        else -> "반복 ${repeatCount}회"
+    }
+
+    private fun cycleRepeatCount() {
+        repeatCount = when (repeatCount) {
+            1 -> 5
+            5 -> 0
+            else -> 1
+        }
+        repeatCycleBtn?.text = repeatLabel()
+        updateStatus("${repeatLabel()} 설정됨")
     }
 }
