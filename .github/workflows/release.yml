@@ -1,11 +1,14 @@
 name: Release APK
 
 on:
+  push:
+    tags:
+      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       tag:
-        description: '릴리스 태그 (vX.Y.Z 형식, 예: v0.2.0)'
-        required: true
+        description: '릴리스 태그 (vX.Y.Z)'
+        required: false
         type: string
 
 permissions:
@@ -17,30 +20,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Validate tag format
+      - name: Resolve tag
         env:
-          TAG: ${{ inputs.tag }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::태그는 vX.Y.Z 형식이어야 한다: $TAG"
+            echo "::error::Invalid tag: $TAG"
             exit 1
           fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Install pinned Android SDK packages
         run: |
@@ -85,46 +91,37 @@ jobs:
           set -euo pipefail
           APK=$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)
           if [ -z "$APK" ]; then
-            echo "::error::릴리스 APK를 찾지 못했다."
+            echo "::error::APK not found"
             exit 1
           fi
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
-          sha256sum "$APK" > "$APK.sha256"
-          cat "$APK.sha256"
+          cp "$APK" "$RUNNER_TEMP/automacroking.apk"
+          sha256sum "$RUNNER_TEMP/automacroking.apk" > "$RUNNER_TEMP/automacroking.apk.sha256"
+          cat "$RUNNER_TEMP/automacroking.apk.sha256"
 
       - name: Remove temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Upload signed APK and checksum
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@v4
         with:
           name: android-release-signed
           path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/release/*.sha256
+            ${{ runner.temp }}/automacroking.apk
+            ${{ runner.temp }}/automacroking.apk.sha256
           if-no-files-found: error
 
-  publish:
-    name: create GitHub release
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download signed APK
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d035ce0 # v5
-        with:
-          name: android-release-signed
-          path: dist
-
-      - name: Create release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/*.apk dist/*.sha256 \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG" \
-            --notes "서명 APK와 SHA-256 체크섬입니다."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/automacroking.apk" "$RUNNER_TEMP/automacroking.apk.sha256" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/automacroking.apk" "$RUNNER_TEMP/automacroking.apk.sha256" \
+              --title "AutoMacroKing $RELEASE_TAG" \
+              --notes "Signed release APK ($RELEASE_TAG)" \
+              --latest
+          fi
