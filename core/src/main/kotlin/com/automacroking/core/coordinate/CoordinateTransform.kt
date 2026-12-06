@@ -1,7 +1,5 @@
 package com.automacroking.core.coordinate
 
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
@@ -74,34 +72,26 @@ object CoordinateTransform {
 object PointStore {
 
     fun serialize(points: List<NormalizedPoint>): String {
-        val arr = JSONArray()
-        points.sortedBy { it.order }.forEachIndexed { idx, p ->
-            val clamped = p.clamped()
-            val obj = JSONObject()
-            obj.put("id", clamped.id)
-            obj.put("order", idx)
-            obj.put("xRatio", (clamped.xRatio * 10000f).roundToInt() / 10000.0)
-            obj.put("yRatio", (clamped.yRatio * 10000f).roundToInt() / 10000.0)
-            arr.put(obj)
-        }
-        return arr.toString()
+        return points.sortedBy { it.order }
+            .mapIndexed { idx, p ->
+                val clamped = p.clamped()
+                val xr = (clamped.xRatio * 10000f).roundToInt() / 10000.0
+                val yr = (clamped.yRatio * 10000f).roundToInt() / 10000.0
+                """{"id":${clamped.id},"order":$idx,"xRatio":$xr,"yRatio":$yr}"""
+            }
+            .joinToString(prefix = "[", postfix = "]", separator = ",")
     }
 
     fun deserialize(raw: String): List<NormalizedPoint> {
         if (raw.isBlank()) return emptyList()
-        val arr = JSONArray(raw)
-        val result = ArrayList<NormalizedPoint>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            result.add(
-                NormalizedPoint(
-                    id = obj.getInt("id"),
-                    order = obj.getInt("order"),
-                    xRatio = obj.getDouble("xRatio").toFloat().coerceIn(0f, 1f),
-                    yRatio = obj.getDouble("yRatio").toFloat().coerceIn(0f, 1f),
-                ),
+        val entryRegex = Regex("""\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"xRatio"\s*:\s*([0-9.]+)\s*,\s*"yRatio"\s*:\s*([0-9.]+)\s*\}""")
+        return entryRegex.findAll(raw).map { match ->
+            NormalizedPoint(
+                id = match.groupValues[1].toInt(),
+                order = match.groupValues[2].toInt(),
+                xRatio = match.groupValues[3].toFloat().coerceIn(0f, 1f),
+                yRatio = match.groupValues[4].toFloat().coerceIn(0f, 1f),
             )
-        }
-        return result.sortedBy { it.order }
+        }.sortedBy { it.order }.toList()
     }
 }
