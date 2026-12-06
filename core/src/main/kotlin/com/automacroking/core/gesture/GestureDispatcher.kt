@@ -1,7 +1,11 @@
 package com.automacroking.core.gesture
 
+import com.automacroking.core.coordinate.CoordinateTransform
 import com.automacroking.core.coordinate.PixelPoint
+import com.automacroking.core.coordinate.ScreenBounds
 import com.automacroking.core.engine.ResultStatus
+import com.automacroking.core.macro.MacroStep
+import com.automacroking.core.macro.StepKind
 import java.util.concurrent.atomic.AtomicBoolean
 
 class CancellationToken(val sessionId: Long) {
@@ -23,19 +27,44 @@ data class GestureLogEntry(
     val note: String,
 )
 
+data class RunProgress(
+    val iteration: Int,
+    val repeatCount: Int,
+    val stepIndex: Int,
+    val totalSteps: Int,
+)
+
 interface GestureBackend {
     fun dispatchTap(
         point: PixelPoint,
         token: CancellationToken,
         onFinished: (accepted: Boolean, completed: Boolean) -> Unit,
     )
+
+    fun dispatchSwipe(
+        start: PixelPoint,
+        end: PixelPoint,
+        durationMs: Long,
+        token: CancellationToken,
+        onFinished: (accepted: Boolean, completed: Boolean) -> Unit,
+    ) {
+        onFinished(false, false)
+    }
+
+    fun scheduleDelay(
+        delayMs: Long,
+        token: CancellationToken,
+        onElapsed: () -> Unit,
+    ) {
+        onElapsed()
+    }
 }
 
 /**
  * 순차 제스처 실행기:
- * - 취소 토큰이 설정되면 새 제스처를 예약하지 않는다.
+ * - TAP / SWIPE / WAIT 스텝과 스텝별 delayAfterMs, repeatCount(0=무한, N=N회)를 순차 실행한다.
+ * - 취소 토큰이 설정되면 새 제스처나 대기를 예약하지 않는다.
  * - 이미 전달된 제스처가 완료/취소 콜백을 늦게 받더라도 "이미 전달됨"으로 기록하고 이전 세션 콜백을 무효화한다.
- * - dispatchGesture(true) 성공과 업무 결과 성공을 구분하며, 검증할 수 없는 결과는 UNVERIFIED로 남긴다.
  */
 class SequentialGestureRunner(
     private val backend: GestureBackend,
@@ -57,36 +86,7 @@ class SequentialGestureRunner(
         }
         val target = points[index]
         backend.dispatchTap(target, token) { accepted, completed ->
-            val entry = when {
-                !accepted -> GestureLogEntry(
-                    sessionId = token.sessionId,
-                    pointId = target.id,
-                    dispatchAccepted = false,
-                    result = ResultStatus.FAILED,
-                    note = "dispatchGesture 거부됨",
-                )
-                token.isCancelled -> GestureLogEntry(
-                    sessionId = token.sessionId,
-                    pointId = target.id,
-                    dispatchAccepted = true,
-                    result = ResultStatus.CANCELLED,
-                    note = "이미 전달됨 (세션 중지 후 콜백 수신)",
-                )
-                !completed -> GestureLogEntry(
-                    sessionId = token.sessionId,
-                    pointId = target.id,
-                    dispatchAccepted = true,
-                    result = ResultStatus.CANCELLED,
-                    note = "제스처 전달 후 시스템에 의해 취소됨",
-                )
-                else -> GestureLogEntry(
-                    sessionId = token.sessionId,
-                    pointId = target.id,
-                    dispatchAccepted = true,
-                    result = ResultStatus.UNVERIFIED,
-                    note = "제스처 전달 완료 (화면 변화 미검증 = UNVERIFIED)",
-                )
-            }
+            val entry = buildEntry(token, target.id, accepted, completed)
             synchronized(logs) { logs.add(entry) }
             onStepLogged(entry)
             if (!token.isCancelled) {
@@ -95,5 +95,159 @@ class SequentialGestureRunner(
                 onAllDone()
             }
         }
+    }
+
+    fun runScript(
+        steps: List<MacroStep>,
+        bounds: ScreenBounds,
+        repeatCount: Int,
+        startIteration: Int = 1,
+        startIndex: Int = 0,
+        token: CancellationToken,
+        onProgress: (RunProgress) -> Unit = {},
+        onAllDone: () -> Unit,
+        onStepLogged: (GestureLogEntry) -> Unit = {},
+    ) {
+        if (token.isCancelled || steps.isEmpty()) {
+            onAllDone()
+            return
+        }
+        if (repeatCount > 0 && startIteration > repeatCount) {
+            onAllDone()
+            return
+        }
+        if (startIndex >= steps.size) {
+            val nextIter = startIteration + 1
+            if (repeatCount > 0 && nextIter > repeatCount) {
+                onAllDone()
+            } else {
+                runScript(steps, bounds, repeatCount, nextIter, 0, token, onProgress, onAllDone, onStepLogged)
+            }
+            return
+        }
+
+        val step = steps[startIndex]
+        onProgress(RunProgress(startIteration, repeatCount, startIndex, steps.size))
+
+        val advance = {
+            if (token.isCancelled) {
+                onAllDone()
+            } else if (step.delayAfterMs > 0L) {
+                backend.scheduleDelay(step.delayAfterMs, token) {
+                    if (token.isCancelled) {
+                        onAllDone()
+                    } else {
+                        runScript(
+                            steps,
+                            bounds,
+                            repeatCount,
+                            startIteration,
+                            startIndex + 1,
+                            token,
+                            onProgress,
+                            onAllDone,
+                            onStepLogged,
+                        )
+                    }
+                }
+            } else {
+                runScript(
+                    steps,
+                    bounds,
+                    repeatCount,
+                    startIteration,
+                    startIndex + 1,
+                    token,
+                    onProgress,
+                    onAllDone,
+                    onStepLogged,
+                )
+            }
+        }
+
+        when (step.kind) {
+            StepKind.WAIT -> {
+                val entry = GestureLogEntry(
+                    sessionId = token.sessionId,
+                    pointId = step.id,
+                    dispatchAccepted = true,
+                    result = ResultStatus.UNVERIFIED,
+                    note = "대기 ${step.durationMs}ms",
+                )
+                synchronized(logs) { logs.add(entry) }
+                onStepLogged(entry)
+                backend.scheduleDelay(step.durationMs, token) {
+                    advance()
+                }
+            }
+
+            StepKind.TAP -> {
+                val norm = step.start
+                if (norm == null) {
+                    advance()
+                    return
+                }
+                val pixel = CoordinateTransform.toPixel(norm, bounds)
+                backend.dispatchTap(pixel, token) { accepted, completed ->
+                    val entry = buildEntry(token, step.id, accepted, completed)
+                    synchronized(logs) { logs.add(entry) }
+                    onStepLogged(entry)
+                    advance()
+                }
+            }
+
+            StepKind.SWIPE -> {
+                val normStart = step.start
+                val normEnd = step.end
+                if (normStart == null || normEnd == null) {
+                    advance()
+                    return
+                }
+                val pxStart = CoordinateTransform.toPixel(normStart, bounds)
+                val pxEnd = CoordinateTransform.toPixel(normEnd, bounds)
+                backend.dispatchSwipe(pxStart, pxEnd, step.durationMs, token) { accepted, completed ->
+                    val entry = buildEntry(token, step.id, accepted, completed)
+                    synchronized(logs) { logs.add(entry) }
+                    onStepLogged(entry)
+                    advance()
+                }
+            }
+        }
+    }
+
+    private fun buildEntry(
+        token: CancellationToken,
+        stepId: Int,
+        accepted: Boolean,
+        completed: Boolean,
+    ): GestureLogEntry = when {
+        !accepted -> GestureLogEntry(
+            sessionId = token.sessionId,
+            pointId = stepId,
+            dispatchAccepted = false,
+            result = ResultStatus.FAILED,
+            note = "dispatchGesture 거부됨",
+        )
+        token.isCancelled -> GestureLogEntry(
+            sessionId = token.sessionId,
+            pointId = stepId,
+            dispatchAccepted = true,
+            result = ResultStatus.CANCELLED,
+            note = "이미 전달됨 (세션 중지 후 콜백 수신)",
+        )
+        !completed -> GestureLogEntry(
+            sessionId = token.sessionId,
+            pointId = stepId,
+            dispatchAccepted = true,
+            result = ResultStatus.CANCELLED,
+            note = "제스처 전달 후 시스템에 의해 취소됨",
+        )
+        else -> GestureLogEntry(
+            sessionId = token.sessionId,
+            pointId = stepId,
+            dispatchAccepted = true,
+            result = ResultStatus.UNVERIFIED,
+            note = "제스처 전달 완료 (화면 변화 미검증 = UNVERIFIED)",
+        )
     }
 }
