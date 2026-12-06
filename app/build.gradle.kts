@@ -11,8 +11,8 @@ android {
         applicationId = "com.automacroking.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-s2"
+        versionCode = 3
+        versionName = "0.2.1-s2"
     }
 
     buildFeatures {
@@ -21,8 +21,8 @@ android {
 
     buildTypes {
         release {
-            // S0에서는 축소/난독화를 켜지 않는다. R8 경로는 릴리스 단계(S7)에서 켜고 검증한다.
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

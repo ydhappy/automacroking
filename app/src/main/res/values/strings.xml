@@ -7,7 +7,13 @@
     <string name="screen_version_value">버전 %1$s (%2$d)</string>
     <string name="screen_privacy_note">이 앱은 인터넷 권한을 사용하지 않습니다.</string>
     <string name="accessibility_service_desc">사용자 요청에 따라 지정된 화면 좌표에 터치 제스처를 실행하고 플로팅 제어바를 표시합니다.</string>
+    <string name="accessibility_service_summary">지정 좌표 터치 제스처 및 플로팅 제어바 실행</string>
     <string name="btn_open_accessibility">접근성 설정 열기</string>
     <string name="btn_toggle_overlay_open">플로팅 제어바 켜기</string>
     <string name="btn_toggle_overlay_close">플로팅 제어바 끄기</string>
+    <string name="dialog_restricted_title">접근성 권한 허용 안내</string>
+    <string name="dialog_restricted_msg">오토매크로킹을 쓰려면 접근성 서비스가 켜져 있어야 해요.\n\nAndroid 13 이상에서 스위치가 비활성화(회색)되어 있다면:\n1) 아래 [앱 정보 열기] 클릭\n2) 우측 상단 [⋮] 메뉴 → [제한된 설정 허용]\n3) 다시 [접근성 설정 열기]에서 오토매크로킹을 켜 주세요.</string>
+    <string name="dialog_btn_app_info">앱 정보 열기</string>
+    <string name="dialog_btn_retry_accessibility">접근성 설정 다시 열기</string>
+    <string name="dialog_btn_close">닫기</string>
 </resources>

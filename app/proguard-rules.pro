@@ -1,3 +1,3 @@
-# 앱 모듈 ProGuard/R8 규칙.
-# S0에서는 minify가 꺼져 있어 이 파일이 적용되지 않는다.
-# 난독화를 켤 때는 실제 keep 규칙을 근거(스택트레이스·리플렉션 사용처)와 함께 추가한다.
+-keep class com.automacroking.app.MainActivity { *; }
+-keep class com.automacroking.app.AutoMacroAccessibilityService { *; }
+-keep class com.automacroking.core.** { *; }
