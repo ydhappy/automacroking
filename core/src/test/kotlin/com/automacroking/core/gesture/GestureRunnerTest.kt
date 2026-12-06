@@ -3,7 +3,7 @@ package com.automacroking.core.gesture
 import com.automacroking.core.accessibility.AccessibilityConnectionState
 import com.automacroking.core.accessibility.OverlayStartGuard
 import com.automacroking.core.coordinate.PixelPoint
-import com.automacroking.core.engine.ActionResult
+import com.automacroking.core.engine.ResultStatus
 import com.automacroking.core.engine.SessionState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,7 +49,7 @@ class GestureRunnerTest {
         assertTrue(finished)
         val logs = runner.logsSnapshot()
         assertEquals(1, logs.size)
-        assertEquals(ActionResult.CANCELLED, logs[0].result)
+        assertEquals(ResultStatus.CANCELLED, logs[0].result)
         assertTrue(logs[0].note.contains("이미 전달됨"))
     }
 
@@ -69,6 +69,6 @@ class GestureRunnerTest {
         runner.runStep(listOf(PixelPoint(1, 10f, 20f)), 0, token, onAllDone = {})
         val logs = runner.logsSnapshot()
         assertEquals(1, logs.size)
-        assertEquals(ActionResult.UNVERIFIED, logs[0].result)
+        assertEquals(ResultStatus.UNVERIFIED, logs[0].result)
     }
 }
