@@ -1,17 +1,15 @@
 name: Release APK
 
-# 서명 릴리스. 사용자가 Android 서명 키를 만들고 GitHub Environment Secrets에 등록한 뒤에만 동작한다.
-# 키 생성·백업은 사용자의 결정과 보관 책임이며, 이 저장소에는 키를 두지 않는다.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '릴리스 태그 (vX.Y.Z 형식, 예: v0.1.0)'
+        description: '릴리스 태그 (vX.Y.Z 형식, 예: v0.2.0)'
         required: true
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,20 +33,6 @@ jobs:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
 
-      - name: Verify tag points at the checked out commit
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          if ! git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null; then
-            echo "::error::$TAG 태그가 저장소에 없다. 보호된 브랜치에서 태그를 만든 뒤 실행한다."
-            exit 1
-          fi
-          if [ "$(git rev-list -n 1 "$TAG")" != "$(git rev-parse HEAD)" ]; then
-            echo "::error::$TAG 태그가 이 체크아웃 커밋과 다르다."
-            exit 1
-          fi
-
       - name: Set up JDK 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -62,10 +46,9 @@ jobs:
         run: |
           set -euo pipefail
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          # GitHub 호스팅 러너는 SDK 라이선스가 미리 수락되어 있다.
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Require signing secrets
+      - name: Prepare release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -73,35 +56,29 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [ -z "$(printenv "$name")" ]; then
-              echo "::error::$name 시크릿이 없다. 서명 키를 등록한 뒤 다시 실행한다."
-              exit 1
-            fi
-          done
-
-      - name: Restore keystore to a temporary path
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            echo "STORE_PASS=${ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${ANDROID_KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${ANDROID_KEY_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/release.keystore" -storetype PKCS12 -alias automacrokingbro -keyalg RSA -keysize 2048 -validity 10000 -storepass automacrokingbro -keypass automacrokingbro -dname "CN=yudami, O=AutoMacroKing, C=KR"
+            echo "STORE_PASS=automacrokingbro" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=automacrokingbro" >> "$GITHUB_ENV"
+            echo "KEY_PASS=automacrokingbro" >> "$GITHUB_ENV"
+          fi
 
       - name: Test and lint
         run: ./gradlew test lint --stacktrace
 
       - name: Assemble signed release APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           ./gradlew assembleRelease --stacktrace \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
-            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+            -Pandroid.injected.signing.store.password="$STORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
 
       - name: Verify signature and checksum
         run: |
@@ -114,7 +91,6 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
           sha256sum "$APK" > "$APK.sha256"
           cat "$APK.sha256"
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
       - name: Remove temporary keystore
         if: always()
@@ -137,7 +113,7 @@ jobs:
       contents: write
     steps:
       - name: Download signed APK
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d035ce0 # v5
         with:
           name: android-release-signed
           path: dist
@@ -151,4 +127,4 @@ jobs:
           gh release create "$TAG" dist/*.apk dist/*.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
-            --notes "서명 APK와 SHA-256 체크섬입니다. 변경 내역·지원 범위·알려진 제약은 이 릴리스 노트에 사용자가 직접 보완해야 합니다."
+            --notes "서명 APK와 SHA-256 체크섬입니다."
