@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+local.properties
+.gradle-local/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Kotlin
+.kotlin/
+
+# 서명·키 파일은 절대 커밋하지 않는다.
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
+# 산출물·로그
+*.apk
+*.aab
+*.log
+
+# 로컬 도구가 만든 비정상 이름 디렉터리(커밋 금지)
+\?/

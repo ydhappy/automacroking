@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">오토매크로킹</string>
+    <string name="screen_stage">S0 · 기반 빌드 검증</string>
+    <string name="screen_summary">비루팅 접근성 기반 Android 오토매크로입니다.</string>
+    <string name="screen_stage_note">현재는 저장소·라이선스·기준 빌드를 검증하는 단계이며, 매크로 편집과 실행 기능은 다음 단계에서 실제 엔진과 함께 들어갑니다.</string>
+    <string name="screen_version_value">버전 %1$s (%2$d)</string>
+    <string name="screen_privacy_note">이 앱은 인터넷 권한을 사용하지 않습니다.</string>
+</resources>

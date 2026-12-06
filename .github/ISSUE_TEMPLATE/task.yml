@@ -1,0 +1,53 @@
+name: 작업 정의
+description: 단계별 개발 작업을 이슈로 등록한다. Copilot 코딩 에이전트 위임에도 같은 양식을 쓴다.
+title: "[S?] "
+labels: ["task"]
+body:
+  - type: input
+    id: requirement
+    attributes:
+      label: 요구사항 ID
+      description: docs/requirements-trace.md의 ID (예 P0-4.2-터치)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 문제 / 작업
+      description: 지금 무엇이 안 되거나 무엇을 만들어야 하는지, 재현 방법과 예상/실제 결과를 적는다.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 수용 기준
+      description: 통과/실패를 판정할 수 있는 문장과 테스트로 적는다. 실기기 확인이 필요하면 그 항목을 따로 적는다.
+    validations:
+      required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: 건드릴 파일
+      description: 예상 모듈·파일 경로. 모르면 비워 두고 탐색 범위를 적는다.
+
+  - type: textarea
+    id: verify
+    attributes:
+      label: 검증 명령
+      value: |
+        ./gradlew test lint assembleDebug
+    validations:
+      required: true
+
+  - type: dropdown
+    id: license
+    attributes:
+      label: 라이선스 영향
+      options:
+        - 없음 (자체 코드만)
+        - 있음 (외부 코드/모델/폰트 추가 — ADR·NOTICES 갱신 필요)
+    validations:
+      required: true
