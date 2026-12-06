@@ -83,3 +83,10 @@ GitHub 호스팅 러너는 Android SDK 라이선스가 미리 수락된 상태�
 - 같은 실패를 반복하기 전에 로그에서 원인을 확인한다(`gh run view <id> --log-failed`).
 - 테스트 삭제, `|| true`, lint 무력화로 통과시키지 않는다.
 - SDK 다운로드 실패는 대개 패키지 이름·라이선스 문제다. `sdkmanager --list`로 존재하는 패키지를 확인한다.
+
+## 5. 운영 메모
+
+- **워크플로 파일 커밋 권한**: 이 저장소에 연결된 GitHub App 토큰에는 `workflows` 권한이 없어, 워크플로 파일이 포함된 `git push`가 `refusing to allow a GitHub App to create or update workflow ... without 'workflows' permission`으로 거부된다(2026-12-06 확인). 그래서 워크플로 파일은 GitHub 웹 UI에서 올렸고, 이후 로컬에서 `git pull`로 맞췄다. 워크플로를 바꿀 때도 같은 방법을 쓰거나, 저장소 소유자가 Pickle GitHub App 설치에 Workflows 권한을 추가해야 한다.
+- **실행 이력**: 2026-12-06 첫 두 CI 실행은 `yes | sdkmanager --licenses`가 `pipefail`에서 SIGPIPE로 끝나 실패했다. 해당 줄을 제거한 뒤 성공했다(run 47626645748). 실패 원인을 지우지 않고 여기에 남긴다.
+- **Node.js 20 경고**: `actions/upload-artifact@v5`가 아직 Node 20 대상이라 경고가 난다. 동작에는 영향이 없다. 상위 버전이 안정화되면 SHA와 함께 올린다.
+- **브랜치 보호**: 아직 설정하지 않았다. CI를 필수 상태 검사로 걸려면 저장소 Settings에서 설정해야 한다.
