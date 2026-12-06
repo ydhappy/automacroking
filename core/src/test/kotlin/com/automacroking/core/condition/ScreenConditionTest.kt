@@ -41,4 +41,16 @@ class ScreenConditionTest {
         assertNull(ScreenTextMatcher.findMatch("   ", nodes, bounds))
         assertNull(ScreenTextMatcher.findMatch("시작", nodes, bounds))
     }
+
+    @Test
+    fun matchesMultipleKeywordsInPriorityOrder() {
+        val nodes = listOf(
+            ScreenTextNode(text = "다음", centerX = 700f, centerY = 1900f, visibleToUser = true),
+            ScreenTextNode(text = "건너뛰기", centerX = 300f, centerY = 1900f, visibleToUser = true),
+        )
+        val hit = ScreenTextMatcher.findMatch("확인, 다음 | 건너뛰기", nodes, bounds, stepId = 7)
+        assertNotNull(hit)
+        assertEquals(700f, hit!!.xPx, 1f)
+        assertEquals(1900f, hit.yPx, 1f)
+    }
 }

@@ -79,7 +79,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="S4 조건 글자 인식 대상 (+글자탭 실행 시 화면에서 찾을 글자)"
+            android:text="기본 조건 글자 (쉼표 , 로 여러 개 지정 가능)"
             android:textAppearance="?attr/textAppearanceLabelLarge" />
 
         <LinearLayout
@@ -93,7 +93,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:hint="예: 확인"
+                android:hint="예: 확인, 다음, 동의"
                 android:inputType="text"
                 android:singleLine="true" />
 
@@ -103,6 +103,44 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:text="저장" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/text_active_macro"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="활성 매크로: 기본 매크로"
+            android:textAppearance="?attr/textAppearanceLabelLarge" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_macro_library"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="매크로 목록" />
+
+            <Button
+                android:id="@+id/btn_macro_backup"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="백업/복원" />
+
+            <Button
+                android:id="@+id/btn_run_logs"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="실행 로그" />
         </LinearLayout>
 
         <TextView

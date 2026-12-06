@@ -64,6 +64,11 @@ interface GestureBackend {
         stepId: Int,
         bounds: ScreenBounds,
     ): PixelPoint? = null
+
+    fun performSetText(
+        step: MacroStep,
+        iteration: Int,
+    ): ResultStatus = ResultStatus.UNSUPPORTED
 }
 
 /**
@@ -240,6 +245,24 @@ class SequentialGestureRunner(
                     onStepLogged(entry)
                     advance()
                 }
+            }
+
+            StepKind.SET_TEXT -> {
+                val status = backend.performSetText(step, startIteration)
+                val entry = GestureLogEntry(
+                    sessionId = token.sessionId,
+                    pointId = step.id,
+                    dispatchAccepted = status == ResultStatus.SUCCESS,
+                    result = status,
+                    note = when (status) {
+                        ResultStatus.SUCCESS -> "텍스트 입력/수정 검증 완료"
+                        ResultStatus.FAILED -> "편집 가능 입력창 미발견 또는 보안 입력창 차단"
+                        else -> "텍스트 입력 결과 미확인($status)"
+                    },
+                )
+                synchronized(logs) { logs.add(entry) }
+                onStepLogged(entry)
+                advance()
             }
         }
     }

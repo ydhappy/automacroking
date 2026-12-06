@@ -14,20 +14,30 @@ data class ScreenTextNode(
 
 object ScreenTextMatcher {
 
+    fun parseQueries(query: String): List<String> =
+        query.split(',', '|', '\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
     fun findMatch(
         query: String,
         nodes: List<ScreenTextNode>,
         bounds: ScreenBounds,
         stepId: Int = 1,
     ): PixelPoint? {
-        val needle = query.trim()
-        if (needle.isEmpty() || bounds.widthPx <= 0 || bounds.heightPx <= 0) return null
-        val matched = nodes.firstOrNull { node ->
-            node.visibleToUser && (
-                node.text.contains(needle, ignoreCase = true) ||
-                    node.contentDesc.contains(needle, ignoreCase = true)
-                )
-        } ?: return null
+        val needles = parseQueries(query)
+        if (needles.isEmpty() || bounds.widthPx <= 0 || bounds.heightPx <= 0) return null
+        var matched: ScreenTextNode? = null
+        for (needle in needles) {
+            matched = nodes.firstOrNull { node ->
+                node.visibleToUser && (
+                    node.text.contains(needle, ignoreCase = true) ||
+                        node.contentDesc.contains(needle, ignoreCase = true)
+                    )
+            }
+            if (matched != null) break
+        }
+        if (matched == null) return null
 
         val norm = NormalizedPoint(
             id = stepId,

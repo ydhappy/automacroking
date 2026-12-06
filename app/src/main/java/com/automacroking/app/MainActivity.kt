@@ -1,6 +1,8 @@
 package com.automacroking.app
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -15,6 +17,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.automacroking.core.macro.MacroLibrary
+import com.automacroking.core.macro.MacroLibraryCodec
+import com.automacroking.core.macro.MacroScript
 
 /**
  * S1/S2 진입 화면:
@@ -26,6 +31,7 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusView: TextView
+    private lateinit var activeMacroView: TextView
     private lateinit var permissionGuideLayout: LinearLayout
     private lateinit var btnAppDetails: Button
     private lateinit var btnSettings: Button
@@ -39,6 +45,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusView = findViewById(R.id.text_accessibility_status)
+        activeMacroView = findViewById(R.id.text_active_macro)
         permissionGuideLayout = findViewById(R.id.layout_permission_guide)
         btnAppDetails = findViewById(R.id.btn_app_details)
         btnSettings = findViewById(R.id.btn_accessibility_settings)
@@ -77,6 +84,16 @@ class MainActivity : AppCompatActivity() {
                 svc.showControlBar()
             }
             refreshUi()
+        }
+
+        findViewById<Button>(R.id.btn_macro_library).setOnClickListener {
+            showMacroLibraryDialog()
+        }
+        findViewById<Button>(R.id.btn_macro_backup).setOnClickListener {
+            showBackupDialog()
+        }
+        findViewById<Button>(R.id.btn_run_logs).setOnClickListener {
+            showRunLogsDialog()
         }
     }
 
@@ -157,6 +174,113 @@ class MainActivity : AppCompatActivity() {
         btnToggleOverlay.setText(
             if (shown) R.string.btn_toggle_overlay_close else R.string.btn_toggle_overlay_open,
         )
+        val lib = loadOrCreateLibrary()
+        val active = lib.scripts.firstOrNull { it.id == lib.activeId } ?: lib.scripts.first()
+        activeMacroView.text = "활성 매크로: ${active.name} (${active.steps.size}스텝 · 총 ${lib.scripts.size}개)"
+    }
+
+    private fun loadOrCreateLibrary(): MacroLibrary {
+        val prefs = getSharedPreferences(AutoMacroAccessibilityService.PREFS_NAME, MODE_PRIVATE)
+        val raw = prefs.getString(AutoMacroAccessibilityService.KEY_LIBRARY, "") ?: ""
+        return MacroLibraryCodec.deserialize(raw) ?: MacroLibrary(
+            schemaVersion = 1,
+            activeId = "default",
+            scripts = listOf(MacroScript(id = "default", name = "기본 매크로", steps = emptyList(), repeatCount = 1)),
+        )
+    }
+
+    private fun saveLibrary(lib: MacroLibrary) {
+        getSharedPreferences(AutoMacroAccessibilityService.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(AutoMacroAccessibilityService.KEY_LIBRARY, MacroLibraryCodec.serialize(lib))
+            .apply()
+        AutoMacroAccessibilityService.instance?.reloadActiveLibrary()
+        refreshUi()
+    }
+
+    private fun showMacroLibraryDialog() {
+        val lib = loadOrCreateLibrary()
+        val names = lib.scripts.map {
+            val mark = if (it.id == lib.activeId) "✓ " else ""
+            "$mark${it.name} (${it.steps.size}스텝)"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("매크로 프로필 목록")
+            .setItems(names) { _, which ->
+                val chosen = lib.scripts[which]
+                saveLibrary(lib.copy(activeId = chosen.id))
+                Toast.makeText(this, "'${chosen.name}' 선택됨", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("새 매크로") { _, _ ->
+                val input = EditText(this).apply { hint = "예: 출근 자동화" }
+                AlertDialog.Builder(this)
+                    .setTitle("새 매크로 만들기")
+                    .setView(input)
+                    .setPositiveButton("생성") { _, _ ->
+                        val title = input.text.toString().trim().ifEmpty { "매크로 ${lib.scripts.size + 1}" }
+                        val newId = "m_${System.currentTimeMillis()}"
+                        val created = MacroScript(id = newId, name = title, steps = emptyList(), repeatCount = 1)
+                        saveLibrary(lib.copy(activeId = newId, scripts = lib.scripts + created))
+                    }
+                    .setNegativeButton("취소", null)
+                    .show()
+            }
+            .setNeutralButton("현재 삭제") { _, _ ->
+                if (lib.scripts.size <= 1) {
+                    Toast.makeText(this, "마지막 매크로는 삭제할 수 없습니다.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val remaining = lib.scripts.filterNot { it.id == lib.activeId }
+                    saveLibrary(lib.copy(activeId = remaining.first().id, scripts = remaining))
+                }
+            }
+            .setNegativeButton("닫기", null)
+            .show()
+    }
+
+    private fun showBackupDialog() {
+        val lib = loadOrCreateLibrary()
+        val json = MacroLibraryCodec.serialize(lib)
+        val input = EditText(this).apply {
+            setText(json)
+            maxLines = 6
+        }
+        AlertDialog.Builder(this)
+            .setTitle("매크로 백업 / JSON 가져오기")
+            .setMessage("내보내기: 복사 버튼 · 복원: JSON 붙여넣기 후 가져오기 (가져온 직후 자동 실행 안 됨)")
+            .setView(input)
+            .setPositiveButton("JSON 가져오기") { _, _ ->
+                val parsed = MacroLibraryCodec.deserialize(input.text.toString())
+                if (parsed == null) {
+                    Toast.makeText(this, "잘못된 형식 또는 크기 초과로 차단되었습니다.", Toast.LENGTH_SHORT).show()
+                } else {
+                    saveLibrary(parsed)
+                    Toast.makeText(this, "${parsed.scripts.size}개 매크로 복원 완료", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("복사") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("automacroking_backup", json))
+                Toast.makeText(this, "백업 JSON을 클립보드에 복사했습니다.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("닫기", null)
+            .show()
+    }
+
+    private fun showRunLogsDialog() {
+        val logs = AutoMacroAccessibilityService.instance?.logsSnapshot().orEmpty()
+        val body = if (logs.isEmpty()) {
+            "아직 실행 기록이 없습니다."
+        } else {
+            logs.takeLast(30).reversed().joinToString("\n") {
+                "#${it.pointId} [${it.result.name}] ${it.note}"
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("최근 실행 로그 (최대 30건)")
+            .setMessage(body)
+            .setPositiveButton("닫기", null)
+            .show()
     }
 
     private fun isServiceEnabled(): Boolean {

@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -21,29 +22,37 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.automacroking.core.condition.ScreenTextMatcher
 import com.automacroking.core.condition.ScreenTextNode
 import com.automacroking.core.coordinate.CoordinateTransform
-import com.automacroking.core.coordinate.NormalizedPoint
 import com.automacroking.core.coordinate.PixelPoint
 import com.automacroking.core.coordinate.PointStore
 import com.automacroking.core.coordinate.ScreenBounds
+import com.automacroking.core.engine.ResultStatus
 import com.automacroking.core.engine.SessionEvent
 import com.automacroking.core.engine.SessionState
 import com.automacroking.core.engine.SessionStateMachine
 import com.automacroking.core.gesture.CancellationToken
 import com.automacroking.core.gesture.GestureBackend
+import com.automacroking.core.gesture.GestureLogEntry
 import com.automacroking.core.gesture.SequentialGestureRunner
+import com.automacroking.core.macro.MacroLibrary
+import com.automacroking.core.macro.MacroLibraryCodec
 import com.automacroking.core.macro.MacroScript
 import com.automacroking.core.macro.MacroScriptCodec
 import com.automacroking.core.macro.MacroStep
 import com.automacroking.core.macro.StepKind
+import com.automacroking.core.text.TextEditMode
+import com.automacroking.core.text.TextTransform
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * S1~S3 단일 AccessibilityService:
@@ -55,9 +64,10 @@ import com.automacroking.core.macro.StepKind
 class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     companion object {
-        private const val PREFS_NAME = "automacroking_s1_prefs"
+        const val PREFS_NAME = "automacroking_s1_prefs"
         private const val KEY_POINTS = "saved_points_json"
         private const val KEY_SCRIPT = "saved_script_json"
+        const val KEY_LIBRARY = "saved_macros_json"
         const val KEY_TARGET_TEXT = "s4_target_text"
 
         @Volatile
@@ -87,6 +97,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var barCollapsed = false
 
     private var repeatCount = 1
+    private var activeMacroId = "default"
+    private var activeMacroName = "기본 매크로"
     private val steps = mutableListOf<MacroStep>()
     private var nextStepId = 1
 
@@ -143,6 +155,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     fun isOverlayShown(): Boolean = overlayVisible
+
+    fun logsSnapshot(): List<GestureLogEntry> = gestureRunner.logsSnapshot()
+
+    fun reloadActiveLibrary() {
+        loadScript()
+        if (overlayVisible) {
+            rebuildStepMarkers()
+            repeatCycleBtn?.text = repeatLabel()
+            updateStatus("$activeMacroName (${steps.size}스텝 · ${repeatLabel()})")
+        }
+    }
 
     fun showControlBar() {
         if (overlayVisible) return
@@ -316,6 +339,61 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         return ScreenTextMatcher.findMatch(targetText, collected, bounds, stepId)
     }
 
+    override fun performSetText(
+        step: MacroStep,
+        iteration: Int,
+    ): ResultStatus {
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return ResultStatus.FAILED
+
+        val node = findEditableNode(root) ?: return ResultStatus.FAILED
+        if (node.isPassword) return ResultStatus.FAILED
+
+        val existing = node.text?.toString() ?: ""
+        val now = Date()
+        val vars = mapOf(
+            "count" to iteration.toString(),
+            "date" to SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(now),
+            "time" to SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(now),
+        )
+        val mode = TextEditMode.fromNameOrDefault(step.textMode)
+        val nextText = TextTransform.apply(
+            existing = existing,
+            mode = mode,
+            payload = step.targetText,
+            findText = step.findText,
+            vars = vars,
+        )
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
+        }
+        val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!accepted) return ResultStatus.FAILED
+        node.refresh()
+        val after = node.text?.toString()
+        return if (after == nextText) ResultStatus.SUCCESS else ResultStatus.UNVERIFIED
+    }
+
+    private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && focused.isEditable && !focused.isPassword && focused.isVisibleToUser) {
+            return focused
+        }
+        fun walk(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+            if (node == null || depth > 32) return null
+            if (node.isEditable && !node.isPassword && node.isVisibleToUser) return node
+            for (i in 0 until node.childCount) {
+                val found = walk(node.getChild(i), depth + 1)
+                if (found != null) return found
+            }
+            return null
+        }
+        return walk(root, 0)
+    }
+
     private fun startExecution(fromIteration: Int = 1, fromIndex: Int = 0) {
         if (steps.isEmpty()) {
             addTapStep()
@@ -461,11 +539,12 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         updateStatus("+대기 1초 #$id 추가 (총 ${steps.size}개)")
     }
 
-    private fun addFindTapStep() {
-        val target = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+    private fun addFindTapStep(customQuery: String? = null) {
+        val defaultQuery = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getString(KEY_TARGET_TEXT, "확인")
             ?.trim()
             ?.ifEmpty { "확인" } ?: "확인"
+        val target = (customQuery ?: defaultQuery).trim().ifEmpty { "확인" }
         val idx = steps.size
         val id = nextStepId++
         steps.add(
@@ -479,7 +558,26 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             ),
         )
         persistScript()
-        updateStatus("+글자탭 '$target' #$id 추가 (총 ${steps.size}개)")
+        updateStatus("+글자 '$target' #$id 추가 (총 ${steps.size}개)")
+    }
+
+    private fun addSetTextStep(payload: String, mode: TextEditMode, findText: String = "") {
+        val idx = steps.size
+        val id = nextStepId++
+        steps.add(
+            MacroStep(
+                id = id,
+                order = idx,
+                kind = StepKind.SET_TEXT,
+                durationMs = 60L,
+                delayAfterMs = 350L,
+                targetText = payload,
+                textMode = mode.name,
+                findText = findText,
+            ),
+        )
+        persistScript()
+        updateStatus("+입력 #$id 추가 (총 ${steps.size}개)")
     }
 
     private fun removeLastStep() {
@@ -504,13 +602,23 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     private fun loadScript() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val scriptRaw = prefs.getString(KEY_SCRIPT, "") ?: ""
-        val parsed = MacroScriptCodec.deserialize(scriptRaw)
+        val libRaw = prefs.getString(KEY_LIBRARY, "") ?: ""
+        val lib = MacroLibraryCodec.deserialize(libRaw)
+        val parsed = if (lib != null) {
+            lib.scripts.firstOrNull { it.id == lib.activeId } ?: lib.scripts.first()
+        } else {
+            val scriptRaw = prefs.getString(KEY_SCRIPT, "") ?: ""
+            MacroScriptCodec.deserialize(scriptRaw)
+        }
         steps.clear()
         if (parsed != null) {
+            activeMacroId = parsed.id
+            activeMacroName = parsed.name
             steps.addAll(parsed.steps)
             repeatCount = parsed.repeatCount
         } else {
+            activeMacroId = "default"
+            activeMacroName = "기본 매크로"
             val legacyRaw = prefs.getString(KEY_POINTS, "") ?: ""
             val legacyPoints = PointStore.deserialize(legacyRaw)
             legacyPoints.forEachIndexed { idx, pt ->
@@ -522,15 +630,24 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     private fun persistScript() {
-        val script = MacroScript(
-            id = "default",
-            name = "기본 매크로",
+        val current = MacroScript(
+            id = activeMacroId,
+            name = activeMacroName,
             steps = steps.mapIndexed { idx, s -> s.copy(order = idx) },
             repeatCount = repeatCount,
         )
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SCRIPT, MacroScriptCodec.serialize(script))
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val existingLib = MacroLibraryCodec.deserialize(prefs.getString(KEY_LIBRARY, "") ?: "")
+        val updatedScripts = if (existingLib != null) {
+            val replaced = existingLib.scripts.map { if (it.id == current.id) current else it }
+            if (replaced.any { it.id == current.id }) replaced else replaced + current
+        } else {
+            listOf(current)
+        }
+        val nextLib = MacroLibrary(schemaVersion = 1, activeId = current.id, scripts = updatedScripts)
+        prefs.edit()
+            .putString(KEY_SCRIPT, MacroScriptCodec.serialize(current))
+            .putString(KEY_LIBRARY, MacroLibraryCodec.serialize(nextLib))
             .apply()
     }
 
@@ -583,7 +700,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         persistScript()
                     }
                 }
-                StepKind.WAIT, StepKind.FIND_TAP -> {}
+                StepKind.WAIT, StepKind.FIND_TAP, StepKind.SET_TEXT -> {}
             }
         }
     }
@@ -708,6 +825,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             StepKind.SWIPE -> "스와이프"
             StepKind.WAIT -> "대기"
             StepKind.FIND_TAP -> "글자탭"
+            StepKind.SET_TEXT -> "텍스트입력"
         }
         card.addView(TextView(this).apply {
             text = "스텝 #${stepIndex + 1} · $kindLabel 설정"
@@ -715,6 +833,24 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
         })
+
+        var editTargetText: EditText? = null
+        if (step.kind == StepKind.FIND_TAP || step.kind == StepKind.SET_TEXT) {
+            card.addView(TextView(this).apply {
+                text = if (step.kind == StepKind.FIND_TAP) "찾을 글자 (쉼표 , 로 여러 개 지정)" else "입력할 텍스트 ({count}, {date}, {time})"
+                setTextColor(Color.rgb(203, 213, 225))
+                textSize = 12f
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            editTargetText = EditText(this).apply {
+                setText(step.targetText)
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.GRAY)
+                setBackgroundColor(Color.rgb(38, 46, 66))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            card.addView(editTargetText)
+        }
 
         val labelDuration = TextView(this).apply {
             text = "유지/터치 시간 (ms)"
@@ -794,9 +930,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
 
         actionRow.addView(makeChip("저장", Color.rgb(14, 165, 233)) {
-            val newDur = editDuration.text.toString().toLongOrNull()?.coerceIn(10L, 10000L) ?: step.durationMs
+            val newDur = editDuration.text.toString().toLongOrNull()?.coerceIn(20L, 10000L) ?: step.durationMs
             val newDelay = editDelay.text.toString().toLongOrNull()?.coerceIn(0L, 60000L) ?: step.delayAfterMs
-            steps[stepIndex] = step.copy(durationMs = newDur, delayAfterMs = newDelay)
+            val newTarget = editTargetText?.text?.toString()?.trim() ?: step.targetText
+            steps[stepIndex] = step.copy(
+                durationMs = newDur,
+                delayAfterMs = newDelay,
+                targetText = if (step.kind == StepKind.FIND_TAP && newTarget.isEmpty()) step.targetText else newTarget,
+            )
             persistScript()
             dismissStepEditPopup()
             updateStatus("스텝 #${stepIndex + 1} 저장 (${newDur}ms / 대기 ${newDelay}ms)")
@@ -818,6 +959,267 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             editPopupView = scrim
         } catch (e: Exception) {
             Toast.makeText(this, "수정 팝업 표시 실패: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showAddFindTapPopup() {
+        if (stateMachine.state == SessionState.RUNNING) return
+        dismissStepEditPopup()
+        val defaultQuery = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_TARGET_TEXT, "확인") ?: "확인"
+
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setOnClickListener { dismissStepEditPopup() }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 30, 46))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(180, 168, 85, 247))
+            }
+            setOnClickListener { }
+        }
+        card.addView(TextView(this).apply {
+            text = "+글자 조건 추가 (여러 개 가능)"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+        card.addView(TextView(this).apply {
+            text = "쉼표(,) 또는 | 로 여러 글자를 적으면 먼저 보이는 글자를 터치합니다."
+            setTextColor(Color.rgb(203, 213, 225))
+            textSize = 11.5f
+            setPadding(0, dp(6), 0, dp(8))
+        })
+        val edit = EditText(this).apply {
+            setText(defaultQuery)
+            hint = "예: 확인, 다음, 동의"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.rgb(38, 46, 66))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        card.addView(edit)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        row.addView(makeChip("취소", Color.rgb(71, 85, 105)) { dismissStepEditPopup() },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        row.addView(makeChip("스텝 추가", Color.rgb(126, 34, 206)) {
+            val q = edit.text.toString().trim().ifEmpty { "확인" }
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_TARGET_TEXT, q).apply()
+            addFindTapStep(q)
+            dismissStepEditPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f))
+        card.addView(row)
+
+        scrim.addView(card, FrameLayout.LayoutParams(dp(300), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        try {
+            windowManager.addView(scrim, params)
+            editPopupView = scrim
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showAddSetTextPopup() {
+        if (stateMachine.state == SessionState.RUNNING) return
+        dismissStepEditPopup()
+        var selectedMode = TextEditMode.REPLACE_ALL
+
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setOnClickListener { dismissStepEditPopup() }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 30, 46))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(180, 14, 165, 233))
+            }
+            setOnClickListener { }
+        }
+        card.addView(TextView(this).apply {
+            text = "+텍스트 자동 작성·수정"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+
+        val modeLabels = listOf(
+            TextEditMode.REPLACE_ALL to "전체작성",
+            TextEditMode.APPEND to "뒤에추가",
+            TextEditMode.PREPEND to "앞에추가",
+            TextEditMode.FIND_REPLACE to "찾아바꾸기",
+            TextEditMode.DELETE_SUBSTRING to "문자삭제",
+        )
+        val modeStatus = TextView(this).apply {
+            text = "모드: 전체작성 ({count}, {date}, {time} 변수 지원)"
+            setTextColor(Color.rgb(125, 211, 252))
+            textSize = 11.5f
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        card.addView(modeStatus)
+
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        modeLabels.forEachIndexed { idx, (mode, label) ->
+            val chip = makeChip(label, Color.rgb(51, 65, 85)) {
+                selectedMode = mode
+                modeStatus.text = "모드: $label ({count}, {date}, {time} 변수 지원)"
+            }
+            chip.textSize = 10.5f
+            chip.setPadding(dp(4), dp(6), dp(4), dp(6))
+            modeRow.addView(chip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < modeLabels.lastIndex) marginEnd = dp(3)
+            })
+        }
+        card.addView(modeRow)
+
+        val editFind = EditText(this).apply {
+            hint = "찾을 문자열 (찾아바꾸기·삭제 시만 입력)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.rgb(38, 46, 66))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val editPayload = EditText(this).apply {
+            hint = "입력·교체할 텍스트 (예: 테스트 #{count})"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.rgb(38, 46, 66))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        card.addView(editFind, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        card.addView(editPayload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        row.addView(makeChip("취소", Color.rgb(71, 85, 105)) { dismissStepEditPopup() },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        row.addView(makeChip("스텝 추가", Color.rgb(14, 165, 233)) {
+            addSetTextStep(
+                payload = editPayload.text.toString(),
+                mode = selectedMode,
+                findText = editFind.text.toString(),
+            )
+            dismissStepEditPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f))
+        card.addView(row)
+
+        scrim.addView(card, FrameLayout.LayoutParams(dp(310), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        try {
+            windowManager.addView(scrim, params)
+            editPopupView = scrim
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showStepListPopup() {
+        if (stateMachine.state == SessionState.RUNNING) return
+        dismissStepEditPopup()
+
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setOnClickListener { dismissStepEditPopup() }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 30, 46))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(180, 56, 189, 248))
+            }
+            setOnClickListener { }
+        }
+        card.addView(TextView(this).apply {
+            text = "📋 $activeMacroName · 스텝 목록 (${steps.size}개)"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        quickRow.addView(makeChip("+대기 1초", Color.rgb(79, 70, 229)) {
+            addWaitStep()
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        quickRow.addView(makeChip("-마지막 삭제", Color.rgb(185, 28, 28)) {
+            removeLastStep()
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(quickRow)
+
+        val scroll = ScrollView(this)
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (steps.isEmpty()) {
+            listBox.addView(TextView(this).apply {
+                text = "아직 추가된 스텝이 없습니다."
+                setTextColor(Color.rgb(148, 163, 184))
+                textSize = 12.5f
+                setPadding(0, dp(12), 0, dp(12))
+            })
+        } else {
+            steps.forEachIndexed { idx, s ->
+                val summary = when (s.kind) {
+                    StepKind.TAP -> "#${idx + 1} 탭 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
+                    StepKind.SWIPE -> "#${idx + 1} 스와이프 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
+                    StepKind.WAIT -> "#${idx + 1} 대기 (${s.durationMs}ms)"
+                    StepKind.FIND_TAP -> "#${idx + 1} 글자탭 [${s.targetText}]"
+                    StepKind.SET_TEXT -> "#${idx + 1} 입력 [${s.textMode}] ${s.targetText}"
+                }
+                val item = makeChip(summary, Color.rgb(38, 46, 66)) {
+                    showStepEditPopup(idx)
+                }
+                item.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                listBox.addView(item, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(5)
+                })
+            }
+        }
+        scroll.addView(listBox)
+        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
+
+        val closeBtn = makeChip("닫기", Color.rgb(71, 85, 105)) { dismissStepEditPopup() }
+        card.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        scrim.addView(card, FrameLayout.LayoutParams(dp(310), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        try {
+            windowManager.addView(scrim, params)
+            editPopupView = scrim
+        } catch (_: Exception) {
         }
     }
 
@@ -958,12 +1360,12 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         editRowView = editRow
 
         val btnAddTap = makeChip("+탭", Color.rgb(14, 116, 144)) { addTapStep() }
-        val btnAddSwipe = makeChip("+스와이프", Color.rgb(180, 83, 9)) { addSwipeStep() }
-        val btnAddWait = makeChip("+대기", Color.rgb(79, 70, 229)) { addWaitStep() }
-        val btnAddFindTap = makeChip("+글자", Color.rgb(126, 34, 206)) { addFindTapStep() }
-        val btnRemove = makeChip("-삭제", Color.rgb(100, 116, 139)) { removeLastStep() }
+        val btnAddSwipe = makeChip("+스와", Color.rgb(180, 83, 9)) { addSwipeStep() }
+        val btnAddFindTap = makeChip("+글자", Color.rgb(126, 34, 206)) { showAddFindTapPopup() }
+        val btnAddText = makeChip("+입력", Color.rgb(2, 132, 199)) { showAddSetTextPopup() }
+        val btnList = makeChip("📋목록", Color.rgb(71, 85, 105)) { showStepListPopup() }
 
-        listOf(btnAddTap, btnAddSwipe, btnAddWait, btnAddFindTap, btnRemove).forEachIndexed { idx, v ->
+        listOf(btnAddTap, btnAddSwipe, btnAddFindTap, btnAddText, btnList).forEachIndexed { idx, v ->
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             if (idx < 4) lp.marginEnd = dp(4)
             editRow.addView(v, lp)

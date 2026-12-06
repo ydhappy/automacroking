@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">오토매크로킹</string>
-    <string name="screen_stage">S1 · 단일 접근성 서비스 · 플로팅 제어바</string>
+    <string name="screen_stage">S5 · 텍스트 자동화 · 다중 글자 · 매크로 프로필</string>
     <string name="screen_summary">비루팅 접근성 기반 Android 오토매크로입니다.</string>
     <string name="screen_stage_note">접근성 서비스가 연결되면 플로팅 제어바를 열어 좌표를 실행·중지할 수 있습니다.</string>
     <string name="screen_version_value">버전 %1$s (%2$d)</string>
