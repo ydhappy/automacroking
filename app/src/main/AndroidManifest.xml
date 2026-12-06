@@ -2,10 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      S0 기준 매니페스트.
+      S1 기준 매니페스트.
       - 네트워크 권한을 선언하지 않는다: 이 앱은 광고·추적·계정 서버를 사용하지 않는다.
-      - 접근성 서비스는 S1에서 실제 구현과 함께 선언한다. 선언만 하고 구현이 없는
-        컴포넌트를 두지 않는다.
+      - 단일 AccessibilityService를 실제 구현과 함께 선언한다.
     -->
     <application
         android:allowBackup="false"
@@ -23,6 +22,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".AutoMacroAccessibilityService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
     </application>
 
 </manifest>

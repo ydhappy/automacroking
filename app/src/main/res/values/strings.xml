@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">오토매크로킹</string>
-    <string name="screen_stage">S0 · 기반 빌드 검증</string>
+    <string name="screen_stage">S1 · 단일 접근성 서비스 · 플로팅 제어바</string>
     <string name="screen_summary">비루팅 접근성 기반 Android 오토매크로입니다.</string>
-    <string name="screen_stage_note">현재는 저장소·라이선스·기준 빌드를 검증하는 단계이며, 매크로 편집과 실행 기능은 다음 단계에서 실제 엔진과 함께 들어갑니다.</string>
+    <string name="screen_stage_note">접근성 서비스가 연결되면 플로팅 제어바를 열어 좌표를 실행·중지할 수 있습니다.</string>
     <string name="screen_version_value">버전 %1$s (%2$d)</string>
     <string name="screen_privacy_note">이 앱은 인터넷 권한을 사용하지 않습니다.</string>
+    <string name="accessibility_service_desc">사용자 요청에 따라 지정된 화면 좌표에 터치 제스처를 실행하고 플로팅 제어바를 표시합니다.</string>
+    <string name="btn_open_accessibility">접근성 설정 열기</string>
+    <string name="btn_toggle_overlay_open">플로팅 제어바 켜기</string>
+    <string name="btn_toggle_overlay_close">플로팅 제어바 끄기</string>
 </resources>
