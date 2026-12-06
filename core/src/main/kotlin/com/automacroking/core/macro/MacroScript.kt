@@ -6,6 +6,7 @@ enum class StepKind {
     TAP,
     SWIPE,
     WAIT,
+    FIND_TAP,
 }
 
 data class MacroStep(
@@ -16,6 +17,7 @@ data class MacroStep(
     val end: NormalizedPoint? = null,
     val durationMs: Long = 80L,
     val delayAfterMs: Long = 350L,
+    val targetText: String = "",
 ) {
     init {
         require(id > 0) { "스텝 ID는 1 이상이어야 합니다." }
@@ -46,7 +48,8 @@ object MacroScriptCodec {
             val ex = s.end?.xRatio ?: 0f
             val ey = s.end?.yRatio ?: 0f
             val pid = s.start?.id ?: s.id
-            """{"id":${s.id},"order":${s.order},"kind":"${s.kind.name}","pid":$pid,"sx":$sx,"sy":$sy,"ex":$ex,"ey":$ey,"dur":${s.durationMs},"delay":${s.delayAfterMs}}"""
+            val safeTarget = s.targetText.replace("\"", "'")
+            """{"id":${s.id},"order":${s.order},"kind":"${s.kind.name}","pid":$pid,"sx":$sx,"sy":$sy,"ex":$ex,"ey":$ey,"dur":${s.durationMs},"delay":${s.delayAfterMs},"txt":"$safeTarget"}"""
         }
         val safeName = script.name.replace("\"", "'")
         return """{"id":"${script.id}","name":"$safeName","repeat":${script.repeatCount},"steps":$stepsJson}"""
@@ -59,7 +62,7 @@ object MacroScriptCodec {
         val repeat = Regex(""""repeat"\s*:\s*(\d+)""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
         val stepRegex = Regex(
-            """\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"kind"\s*:\s*"(TAP|SWIPE|WAIT)"\s*,\s*"pid"\s*:\s*(\d+)\s*,\s*"sx"\s*:\s*([0-9.]+)\s*,\s*"sy"\s*:\s*([0-9.]+)\s*,\s*"ex"\s*:\s*([0-9.]+)\s*,\s*"ey"\s*:\s*([0-9.]+)\s*,\s*"dur"\s*:\s*(\d+)\s*,\s*"delay"\s*:\s*(\d+)\s*\}""",
+            """\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"kind"\s*:\s*"(TAP|SWIPE|WAIT|FIND_TAP)"\s*,\s*"pid"\s*:\s*(\d+)\s*,\s*"sx"\s*:\s*([0-9.]+)\s*,\s*"sy"\s*:\s*([0-9.]+)\s*,\s*"ex"\s*:\s*([0-9.]+)\s*,\s*"ey"\s*:\s*([0-9.]+)\s*,\s*"dur"\s*:\s*(\d+)\s*,\s*"delay"\s*:\s*(\d+)(?:\s*,\s*"txt"\s*:\s*"([^"]*)")?\s*\}""",
         )
         val steps = stepRegex.findAll(raw).map { m ->
             val sid = m.groupValues[1].toInt()
@@ -72,14 +75,16 @@ object MacroScriptCodec {
             val ey = m.groupValues[8].toFloat().coerceIn(0f, 1f)
             val dur = m.groupValues[9].toLong().coerceAtLeast(20L)
             val delay = m.groupValues[10].toLong().coerceAtLeast(0L)
+            val txt = m.groupValues[11]
             MacroStep(
                 id = sid,
                 order = order,
                 kind = kind,
-                start = if (kind == StepKind.WAIT) null else NormalizedPoint(pid, order, sx, sy),
+                start = if (kind == StepKind.WAIT || kind == StepKind.FIND_TAP) null else NormalizedPoint(pid, order, sx, sy),
                 end = if (kind == StepKind.SWIPE) NormalizedPoint(pid, order, ex, ey) else null,
                 durationMs = dur,
                 delayAfterMs = delay,
+                targetText = txt,
             )
         }.sortedBy { it.order }.toList()
 

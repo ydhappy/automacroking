@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -18,11 +19,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.automacroking.core.condition.ScreenTextMatcher
+import com.automacroking.core.condition.ScreenTextNode
 import com.automacroking.core.coordinate.CoordinateTransform
 import com.automacroking.core.coordinate.NormalizedPoint
 import com.automacroking.core.coordinate.PixelPoint
@@ -52,6 +56,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         private const val PREFS_NAME = "automacroking_s1_prefs"
         private const val KEY_POINTS = "saved_points_json"
         private const val KEY_SCRIPT = "saved_script_json"
+        const val KEY_TARGET_TEXT = "s4_target_text"
 
         @Volatile
         var instance: AutoMacroAccessibilityService? = null
@@ -266,6 +271,43 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }, delayMs)
     }
 
+    override fun findTextCenter(
+        targetText: String,
+        stepId: Int,
+        bounds: ScreenBounds,
+    ): PixelPoint? {
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val collected = mutableListOf<ScreenTextNode>()
+        fun collect(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 32) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val txt = node.text?.toString() ?: ""
+            val desc = node.contentDescription?.toString() ?: ""
+            if (txt.isNotBlank() || desc.isNotBlank()) {
+                collected.add(
+                    ScreenTextNode(
+                        text = txt,
+                        contentDesc = desc,
+                        centerX = rect.exactCenterX(),
+                        centerY = rect.exactCenterY(),
+                        visibleToUser = node.isVisibleToUser,
+                    ),
+                )
+            }
+            for (i in 0 until node.childCount) {
+                collect(node.getChild(i), depth + 1)
+            }
+        }
+        collect(root, 0)
+        return ScreenTextMatcher.findMatch(targetText, collected, bounds, stepId)
+    }
+
     private fun startExecution(fromIteration: Int = 1, fromIndex: Int = 0) {
         if (steps.isEmpty()) {
             addTapStep()
@@ -411,6 +453,27 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         updateStatus("+대기 1초 #$id 추가 (총 ${steps.size}개)")
     }
 
+    private fun addFindTapStep() {
+        val target = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_TARGET_TEXT, "확인")
+            ?.trim()
+            ?.ifEmpty { "확인" } ?: "확인"
+        val idx = steps.size
+        val id = nextStepId++
+        steps.add(
+            MacroStep(
+                id = id,
+                order = idx,
+                kind = StepKind.FIND_TAP,
+                durationMs = 60L,
+                delayAfterMs = 350L,
+                targetText = target,
+            ),
+        )
+        persistScript()
+        updateStatus("+글자탭 '$target' #$id 추가 (총 ${steps.size}개)")
+    }
+
     private fun removeLastStep() {
         if (steps.isEmpty()) {
             updateStatus("삭제할 스텝이 없습니다.")
@@ -509,7 +572,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         persistScript()
                     }
                 }
-                StepKind.WAIT -> {}
+                StepKind.WAIT, StepKind.FIND_TAP -> {}
             }
         }
     }
@@ -654,6 +717,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             text = "+대기"
             setOnClickListener { addWaitStep() }
         }
+        val btnAddFindTap = Button(this).apply {
+            text = "+글자탭"
+            setOnClickListener { addFindTapStep() }
+        }
         val btnRemove = Button(this).apply {
             text = "-삭제"
             setOnClickListener { removeLastStep() }
@@ -674,7 +741,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         startStopBtn = btnStartStop
         pauseResumeBtn = btnPause
         repeatCycleBtn = btnRepeat
-        listOf(btnStartStop, btnPause, btnAddTap, btnAddSwipe, btnAddWait, btnRemove, btnRepeat, btnEmergency, btnClose)
+        listOf(btnStartStop, btnPause, btnAddTap, btnAddSwipe, btnAddWait, btnAddFindTap, btnRemove, btnRepeat, btnEmergency, btnClose)
             .forEach { row.addView(it) }
         scroller.addView(row)
         root.addView(scroller)

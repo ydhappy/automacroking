@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
@@ -44,6 +46,16 @@ class MainActivity : AppCompatActivity() {
 
         btnSettings.setOnClickListener {
             openAccessibilitySettings()
+        }
+
+        val prefs = getSharedPreferences("automacroking_s1_prefs", MODE_PRIVATE)
+        val editTargetText = findViewById<EditText>(R.id.edit_target_text)
+        editTargetText.setText(prefs.getString(AutoMacroAccessibilityService.KEY_TARGET_TEXT, "확인"))
+        findViewById<Button>(R.id.btn_save_target_text).setOnClickListener {
+            val saved = editTargetText.text.toString().trim().ifEmpty { "확인" }
+            prefs.edit().putString(AutoMacroAccessibilityService.KEY_TARGET_TEXT, saved).apply()
+            editTargetText.setText(saved)
+            Toast.makeText(this, "조건 글자 '$saved' 저장됨", Toast.LENGTH_SHORT).show()
         }
 
         btnToggleOverlay.setOnClickListener {
