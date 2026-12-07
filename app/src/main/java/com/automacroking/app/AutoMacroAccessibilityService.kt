@@ -99,6 +99,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var recordOverlayView: View? = null
     private var recordOverlayParams: WindowManager.LayoutParams? = null
     private var isForwardingRecordedTouch = false
+    private var recordOcrEnabled = true
+    private var recordOcrBtn: TextView? = null
     private var overlayVisible = false
     private var barCollapsed = false
     private var isRecording = false
@@ -546,10 +548,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val dist = Math.hypot((upX - downX).toDouble(), (upY - downY).toDouble()).toFloat()
                         val swipeThreshold = density * 24f
                         val now = SystemClock.elapsedRealtime()
-                        val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 10000L) else 350L
+                        val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60000L) else 350L
                         lastRecordAtMs = now
                         lastRecordX = downX
                         lastRecordY = downY
+
+                        if (steps.isNotEmpty()) {
+                            steps[steps.lastIndex] = steps.last().copy(delayAfterMs = gap)
+                        }
 
                         val bounds = currentBounds()
                         val id = nextStepId++
@@ -557,6 +563,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val isSwipe = dist > swipeThreshold
                         val isLongPress = !isSwipe && holdMs >= 450L
                         val startPt = CoordinateTransform.fromPixel(id, idx, downX, downY, bounds)
+                        val detectedText = if (recordOcrEnabled && !isSwipe && !isLongPress) findTextAtPoint(downX, downY) else null
 
                         val (step, label, forwardDur) = when {
                             isSwipe -> {
@@ -570,7 +577,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                                         start = startPt,
                                         end = endPt,
                                         durationMs = swipeDur,
-                                        delayAfterMs = gap,
+                                        delayAfterMs = 350L,
                                     ),
                                     "스와이프",
                                     swipeDur,
@@ -583,10 +590,23 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                                     kind = StepKind.LONG_PRESS,
                                     start = startPt,
                                     durationMs = holdMs,
-                                    delayAfterMs = gap,
+                                    delayAfterMs = 350L,
                                 ),
                                 "롱탭",
                                 holdMs,
+                            )
+                            !detectedText.isNullOrBlank() -> Triple(
+                                MacroStep(
+                                    id = id,
+                                    order = idx,
+                                    kind = StepKind.FIND_TAP,
+                                    start = startPt,
+                                    durationMs = 60L,
+                                    delayAfterMs = 350L,
+                                    targetText = detectedText,
+                                ),
+                                "글자[$detectedText]",
+                                55L,
                             )
                             else -> Triple(
                                 MacroStep(
@@ -595,7 +615,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                                     kind = StepKind.TAP,
                                     start = startPt,
                                     durationMs = 60L,
-                                    delayAfterMs = gap,
+                                    delayAfterMs = 350L,
                                 ),
                                 "탭",
                                 55L,
@@ -603,7 +623,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         }
                         steps.add(step)
                         persistScript()
-                        updateStatus("녹화 중 (${steps.size}스텝 · $label)")
+                        updateStatus("녹화 중 (${steps.size}스텝 · $label · 지연 ${gap}ms)")
                         forwardRecordedTouch(downX, downY, upX, upY, isSwipe, forwardDur)
                         true
                     }
@@ -705,6 +725,51 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             windowManager.updateViewLayout(overlay, params)
         } catch (_: Exception) {
         }
+    }
+
+    private fun findTextAtPoint(xPx: Float, yPx: Float): String? {
+        val px = xPx.toInt()
+        val py = yPx.toInt()
+        var bestText: String? = null
+        var bestArea = Long.MAX_VALUE
+
+        fun visit(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (node.isPassword) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.contains(px, py)) {
+                val raw = (node.text?.toString() ?: node.contentDescription?.toString()).orEmpty()
+                    .replace('\n', ' ')
+                    .trim()
+                if (raw.isNotEmpty() && raw.length <= 30) {
+                    val area = rect.width().toLong() * rect.height().toLong()
+                    if (area in 1 until bestArea) {
+                        bestArea = area
+                        bestText = raw
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                visit(node.getChild(i))
+            }
+        }
+
+        try {
+            windows?.forEach { win ->
+                val root = win.root ?: return@forEach
+                if (root.packageName?.toString() == packageName) return@forEach
+                visit(root)
+            }
+            if (bestText == null) {
+                val root = rootInActiveWindow
+                if (root != null && root.packageName?.toString() != packageName) {
+                    visit(root)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return bestText
     }
 
     private fun removeRecordOverlay() {
@@ -1808,6 +1873,19 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
         statusTextView = status
 
+        val btnOcrToggle = makeChip(
+            if (recordOcrEnabled) "🔤OCR" else "좌표",
+            if (recordOcrEnabled) Color.rgb(126, 34, 206) else Color.rgb(51, 65, 85),
+        ) {
+            recordOcrEnabled = !recordOcrEnabled
+            recordOcrBtn?.text = if (recordOcrEnabled) "🔤OCR" else "좌표"
+            (recordOcrBtn?.background as? GradientDrawable)?.setColor(
+                if (recordOcrEnabled) Color.rgb(126, 34, 206) else Color.rgb(51, 65, 85),
+            )
+            updateStatus(if (recordOcrEnabled) "녹화 모드: 화면 글자 우선 인식" else "녹화 모드: 좌표만 기록")
+        }
+        recordOcrBtn = btnOcrToggle
+
         val btnCollapse = makeChip(if (barCollapsed) "▸" else "▾", Color.rgb(51, 65, 85)) {
             barCollapsed = !barCollapsed
             editRowView?.visibility = if (barCollapsed) View.GONE else View.VISIBLE
@@ -1819,7 +1897,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             hideControlBar()
         }
 
-        headerRow.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        headerRow.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        headerRow.addView(btnOcrToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         headerRow.addView(btnCollapse, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         headerRow.addView(btnClose, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(headerRow)
