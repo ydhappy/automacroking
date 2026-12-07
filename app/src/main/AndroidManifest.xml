@@ -2,10 +2,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      S1 기준 매니페스트.
-      - 네트워크 권한을 선언하지 않는다: 이 앱은 광고·추적·계정 서버를 사용하지 않는다.
-      - 단일 AccessibilityService를 실제 구현과 함께 선언한다.
+      S1~S7 기준 매니페스트.
+      - 네트워크 권한(INTERNET)을 선언하지 않는다: 광고·추적·계정 서버 없음.
+      - Android 11~16 정책 준수: QUERY_ALL_PACKAGES 대신 <queries> MAIN/LAUNCHER 사용.
+      - 오버레이·배터리 최적화 제외 권한으로 백그라운드 터치 끊김 방지.
     -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

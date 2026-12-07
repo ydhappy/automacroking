@@ -11,6 +11,7 @@ enum class StepKind {
     SET_TEXT,
     WAIT_FOR_TEXT,
     GLOBAL_ACTION,
+    LAUNCH_APP,
 }
 
 data class MacroStep(
@@ -77,7 +78,7 @@ object MacroScriptCodec {
         val repeat = Regex(""""repeat"\s*:\s*(\d+)""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
         val stepRegex = Regex(
-            """\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"kind"\s*:\s*"(TAP|LONG_PRESS|SWIPE|WAIT|FIND_TAP|SET_TEXT|WAIT_FOR_TEXT|GLOBAL_ACTION)"\s*,\s*"pid"\s*:\s*(\d+)\s*,\s*"sx"\s*:\s*([0-9.]+)\s*,\s*"sy"\s*:\s*([0-9.]+)\s*,\s*"ex"\s*:\s*([0-9.]+)\s*,\s*"ey"\s*:\s*([0-9.]+)\s*,\s*"dur"\s*:\s*(\d+)\s*,\s*"delay"\s*:\s*(\d+)(?:\s*,\s*"txt"\s*:\s*"([^"]*)")?(?:\s*,\s*"tmode"\s*:\s*"([^"]*)")?(?:\s*,\s*"ftxt"\s*:\s*"([^"]*)")?\s*\}""",
+            """\{\s*"id"\s*:\s*(\d+)\s*,\s*"order"\s*:\s*(\d+)\s*,\s*"kind"\s*:\s*"(TAP|LONG_PRESS|SWIPE|WAIT|FIND_TAP|SET_TEXT|WAIT_FOR_TEXT|GLOBAL_ACTION|LAUNCH_APP)"\s*,\s*"pid"\s*:\s*(\d+)\s*,\s*"sx"\s*:\s*([0-9.]+)\s*,\s*"sy"\s*:\s*([0-9.]+)\s*,\s*"ex"\s*:\s*([0-9.]+)\s*,\s*"ey"\s*:\s*([0-9.]+)\s*,\s*"dur"\s*:\s*(\d+)\s*,\s*"delay"\s*:\s*(\d+)(?:\s*,\s*"txt"\s*:\s*"([^"]*)")?(?:\s*,\s*"tmode"\s*:\s*"([^"]*)")?(?:\s*,\s*"ftxt"\s*:\s*"([^"]*)")?\s*\}""",
         )
         val steps = stepRegex.findAll(raw).map { m ->
             val sid = m.groupValues[1].toInt()

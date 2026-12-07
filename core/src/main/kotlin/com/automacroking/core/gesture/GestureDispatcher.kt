@@ -68,6 +68,8 @@ interface GestureBackend {
         onElapsed()
     }
 
+    fun launchApp(packageName: String): Boolean = false
+
     fun findTextCenter(
         targetText: String,
         stepId: Int,
@@ -311,6 +313,21 @@ class SequentialGestureRunner(
                     dispatchAccepted = ok,
                     result = if (ok) ResultStatus.SUCCESS else ResultStatus.FAILED,
                     note = "시스템 동작 '${step.targetText}' ${if (ok) "실행" else "실패"}",
+                )
+                synchronized(logs) { logs.add(entry) }
+                onStepLogged(entry)
+                advance()
+            }
+
+            StepKind.LAUNCH_APP -> {
+                val ok = backend.launchApp(step.targetText)
+                val label = step.findText.ifBlank { step.targetText }
+                val entry = GestureLogEntry(
+                    sessionId = token.sessionId,
+                    pointId = step.id,
+                    dispatchAccepted = ok,
+                    result = if (ok) ResultStatus.SUCCESS else ResultStatus.FAILED,
+                    note = "앱 실행 '$label' ${if (ok) "실행" else "실패"}",
                 )
                 synchronized(logs) { logs.add(entry) }
                 onStepLogged(entry)

@@ -242,7 +242,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             gravity = Gravity.TOP or Gravity.START
             x = (resources.displayMetrics.density * 8f).toInt()
             y = topOffset
-        }
+        }.also { applyFullDisplayOverlayParams(it) }
         try {
             windowManager.addView(bar, params)
             controlBarView = bar
@@ -466,6 +466,25 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         return walk(root, 0)
     }
 
+    override fun launchApp(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        return try {
+            val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun applyFullDisplayOverlayParams(params: WindowManager.LayoutParams) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            params.fitInsetsTypes = 0
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+    }
+
     override fun performGlobalActionStep(actionName: String): Boolean {
         val code = when (actionName.uppercase()) {
             "BACK" -> GLOBAL_ACTION_BACK
@@ -599,7 +618,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
-        )
+        ).also { applyFullDisplayOverlayParams(it) }
         try {
             windowManager.addView(view, params)
             recordOverlayView = view
@@ -631,6 +650,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val overlay = recordOverlayView ?: return
         val params = recordOverlayParams ?: return
         isForwardingRecordedTouch = true
+        // Hide + untouchable so injected gesture NEVER hits our own capture overlay on Android 12~16
+        overlay.visibility = View.GONE
         params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -640,7 +661,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
 
         val restoreRunnable = Runnable { restoreRecordOverlayTouchable() }
-        mainHandler.postDelayed(restoreRunnable, durationMs + 500L)
+        mainHandler.postDelayed(restoreRunnable, durationMs + 550L)
 
         mainHandler.postDelayed({
             val path = Path().apply {
@@ -670,7 +691,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 mainHandler.removeCallbacks(restoreRunnable)
                 restoreRecordOverlayTouchable()
             }
-        }, 30L)
+        }, 55L)
     }
 
     private fun restoreRecordOverlayTouchable() {
@@ -679,6 +700,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val params = recordOverlayParams ?: return
         if (!isRecording) return
         params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        overlay.visibility = View.VISIBLE
         try {
             windowManager.updateViewLayout(overlay, params)
         } catch (_: Exception) {
@@ -720,39 +742,43 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val snapshot = steps.toList()
         val targetRepeat = repeatCount
 
-        gestureRunner.runScript(
-            steps = snapshot,
-            bounds = bounds,
-            repeatCount = targetRepeat,
-            startIteration = fromIteration,
-            startIndex = fromIndex,
-            token = token,
-            onProgress = { progress ->
-                currentIteration = progress.iteration
-                currentStepIndex = progress.stepIndex
-                val repeatText = if (progress.repeatCount == 0) {
-                    "무한 #${progress.iteration}"
-                } else {
-                    "${progress.iteration}/${progress.repeatCount}회"
-                }
-                mainHandler.post {
-                    updateStatus("실행 중 ($repeatText · 스텝 ${progress.stepIndex + 1}/${progress.totalSteps})")
-                }
-            },
-            onAllDone = {
-                mainHandler.post {
-                    if (activeToken === token && !token.isCancelled) {
-                        stateMachine.dispatch(SessionEvent.REQUEST_STOP)
-                        stateMachine.dispatch(SessionEvent.FINISH_STOP)
-                        stateMachine.dispatch(SessionEvent.LOAD)
-                        activeToken = null
-                        setMarkersTouchable(true)
-                        refreshButtons()
-                        updateStatus("완료 (${gestureRunner.logsSnapshot().size}건 기록)")
+        // Wait 60ms so WindowManager commits FLAG_NOT_TOUCHABLE on markers before step #1 dispatches
+        mainHandler.postDelayed({
+            if (activeToken !== token || token.isCancelled) return@postDelayed
+            gestureRunner.runScript(
+                steps = snapshot,
+                bounds = bounds,
+                repeatCount = targetRepeat,
+                startIteration = fromIteration,
+                startIndex = fromIndex,
+                token = token,
+                onProgress = { progress ->
+                    currentIteration = progress.iteration
+                    currentStepIndex = progress.stepIndex
+                    val repeatText = if (progress.repeatCount == 0) {
+                        "무한 #${progress.iteration}"
+                    } else {
+                        "${progress.iteration}/${progress.repeatCount}회"
                     }
-                }
-            },
-        )
+                    mainHandler.post {
+                        updateStatus("실행 중 ($repeatText · 스텝 ${progress.stepIndex + 1}/${progress.totalSteps})")
+                    }
+                },
+                onAllDone = {
+                    mainHandler.post {
+                        if (activeToken === token && !token.isCancelled) {
+                            stateMachine.dispatch(SessionEvent.REQUEST_STOP)
+                            stateMachine.dispatch(SessionEvent.FINISH_STOP)
+                            stateMachine.dispatch(SessionEvent.LOAD)
+                            activeToken = null
+                            setMarkersTouchable(true)
+                            refreshButtons()
+                            updateStatus("완료 (${gestureRunner.logsSnapshot().size}건 기록)")
+                        }
+                    }
+                },
+            )
+        }, 60L)
     }
 
     private fun togglePauseResume() {
@@ -1035,7 +1061,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         persistScript()
                     }
                 }
-                StepKind.WAIT, StepKind.FIND_TAP, StepKind.SET_TEXT, StepKind.WAIT_FOR_TEXT, StepKind.GLOBAL_ACTION -> {}
+                StepKind.WAIT, StepKind.FIND_TAP, StepKind.SET_TEXT, StepKind.WAIT_FOR_TEXT, StepKind.GLOBAL_ACTION, StepKind.LAUNCH_APP -> {}
             }
         }
     }
@@ -1072,6 +1098,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = (xPx - size / 2).coerceAtLeast(0)
+        }.also { applyFullDisplayOverlayParams(it) }
             y = (yPx - size / 2).coerceAtLeast(0)
         }
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -1164,6 +1191,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             StepKind.SET_TEXT -> "텍스트입력"
             StepKind.WAIT_FOR_TEXT -> "조건대기"
             StepKind.GLOBAL_ACTION -> "시스템동작"
+            StepKind.LAUNCH_APP -> "앱실행"
         }
         card.addView(TextView(this).apply {
             text = "스텝 #${stepIndex + 1} · $kindLabel 설정"
@@ -1557,6 +1585,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             persistScript()
             showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("+앱실행", Color.rgb(2, 132, 199)) {
+            showAppPickerPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f).apply { marginEnd = dp(4) })
         quickRow.addView(makeChip("-삭제", Color.rgb(185, 28, 28)) {
             removeLastStep()
             showStepListPopup()
@@ -1583,6 +1614,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     StepKind.SET_TEXT -> "#${idx + 1} 입력 [${s.textMode}] ${s.targetText}"
                     StepKind.WAIT_FOR_TEXT -> "#${idx + 1} 조건대기 [${s.targetText}] (${s.durationMs}ms)"
                     StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [${s.targetText}]"
+                    StepKind.LAUNCH_APP -> "#${idx + 1} 앱실행 [${s.findText.ifBlank { s.targetText }}]"
                 }
                 val item = makeChip(summary, Color.rgb(38, 46, 66)) {
                     showStepEditPopup(idx)
@@ -1624,8 +1656,89 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         editPopupView = null
     }
 
+    private fun showAppPickerPopup() {
+        dismissStepEditPopup()
+        val pm = packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launchIntent, 0)
+            .filter { it.activityInfo?.packageName != packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .sortedBy { it.loadLabel(pm).toString() }
+
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(145, 0, 0, 0))
+            setOnClickListener { showStepListPopup() }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 30, 44))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.rgb(71, 85, 105))
+            }
+            setOnClickListener { /* consume */ }
+        }
+        card.addView(TextView(this).apply {
+            text = "🚀 실행할 앱 선택 (${apps.size}개)"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        apps.forEach { info ->
+            val pkg = info.activityInfo.packageName
+            val label = info.loadLabel(pm).toString()
+            val row = makeChip("$label ($pkg)", Color.rgb(38, 46, 66)) {
+                val idx = steps.size
+                val id = nextStepId++
+                steps.add(
+                    MacroStep(
+                        id = id,
+                        order = idx,
+                        kind = StepKind.LAUNCH_APP,
+                        durationMs = 60L,
+                        delayAfterMs = 1500L,
+                        targetText = pkg,
+                        findText = label,
+                    ),
+                )
+                persistScript()
+                showStepListPopup()
+                updateStatus("+앱실행 [$label] 추가")
+            }
+            row.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            })
+        }
+        scroll.addView(box)
+        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(260)))
+        val backBtn = makeChip("뒤로", Color.rgb(71, 85, 105)) { showStepListPopup() }
+        card.addView(backBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        scrim.addView(card, FrameLayout.LayoutParams(dp(310), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        try {
+            windowManager.addView(scrim, params)
+            editPopupView = scrim
+        } catch (e: Exception) {
+            Toast.makeText(this, "앱 선택창 표시 실패: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun setMarkersTouchable(touchable: Boolean) {
         markerViews.forEach { view ->
+            view.alpha = if (touchable) 1.0f else 0.45f
             val lp = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
             lp.flags = if (touchable) {
                 lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
