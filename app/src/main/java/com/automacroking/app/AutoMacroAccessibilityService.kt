@@ -1098,8 +1098,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = (xPx - size / 2).coerceAtLeast(0)
-        }.also { applyFullDisplayOverlayParams(it) }
             y = (yPx - size / 2).coerceAtLeast(0)
+            applyFullDisplayOverlayParams(this)
         }
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
