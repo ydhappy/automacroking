@@ -583,13 +583,21 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val isSwipe = dist > swipeThreshold
                         val isLongPress = !isSwipe && holdMs >= 450L
 
-                        // Detect system bar touches using exact WindowInsets (so bottom app tabs are NOT hijacked)
+                        // Detect system bar & gesture-nav edge touches -> GLOBAL_ACTION
                         val insets = windowManager.currentWindowMetrics.windowInsets
                         val statusInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
                         val navInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
                         val statusBarZone = statusInsets.top.toFloat().coerceAtLeast(dp(24).toFloat())
                         val navBarZone = navInsets.bottom.toFloat()
+                        val edgeZone = dp(28).toFloat()
+                        val isHorizontalEdgeBack = isSwipe &&
+                            kotlin.math.abs(upX - downX) > kotlin.math.abs(upY - downY) &&
+                            (
+                                (downX <= edgeZone && (upX - downX) > dp(32)) ||
+                                    (downX >= (bounds.widthPx - edgeZone) && (downX - upX) > dp(32))
+                                )
                         val systemBarAction: String? = when {
+                            isHorizontalEdgeBack -> "BACK"
                             downY <= statusBarZone -> {
                                 if (isSwipe && (upY - downY) > bounds.heightPx * 0.35f) "QUICK_SETTINGS" else "NOTIFICATIONS"
                             }
@@ -2038,11 +2046,37 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val btnAddSwipe = makeChip("+스와", Color.rgb(180, 83, 9)) { addSwipeStep() }
         val btnAddFindTap = makeChip("+글자", Color.rgb(126, 34, 206)) { showAddFindTapPopup() }
         val btnAddText = makeChip("+입력", Color.rgb(2, 132, 199)) { showAddSetTextPopup() }
+        val btnQuickBack = makeChip("◀뒤로", Color.rgb(15, 118, 110)) {
+            if (isRecording) {
+                val now = SystemClock.elapsedRealtime()
+                val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60_000L) else 450L
+                lastRecordAtMs = now
+                if (steps.isNotEmpty()) {
+                    steps[steps.lastIndex] = steps.last().copy(delayAfterMs = gap)
+                }
+                val id = nextStepId++
+                steps.add(
+                    MacroStep(
+                        id = id,
+                        order = steps.size,
+                        kind = StepKind.GLOBAL_ACTION,
+                        durationMs = 60L,
+                        delayAfterMs = 450L,
+                        targetText = "BACK",
+                    ),
+                )
+                persistScript()
+                updateStatus("녹화 중 (${steps.size}스텝 · 시스템[BACK])")
+            }
+            performGlobalActionStep("BACK")
+        }
         val btnList = makeChip("📋목록", Color.rgb(71, 85, 105)) { showStepListPopup() }
 
-        listOf(btnAddTap, btnAddLong, btnAddSwipe, btnAddFindTap, btnAddText, btnList).forEachIndexed { idx, v ->
+        listOf(btnAddTap, btnAddLong, btnAddSwipe, btnAddFindTap, btnAddText, btnQuickBack, btnList).forEachIndexed { idx, v ->
+            v.textSize = 11f
+            v.setPadding(dp(4), dp(7), dp(4), dp(7))
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            if (idx < 5) lp.marginEnd = dp(3)
+            if (idx < 6) lp.marginEnd = dp(2)
             editRow.addView(v, lp)
         }
         root.addView(editRow)
