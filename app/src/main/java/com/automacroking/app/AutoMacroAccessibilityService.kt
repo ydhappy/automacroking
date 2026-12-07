@@ -109,6 +109,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var lastRecordAtMs = 0L
     private var lastRecordX = -1f
     private var lastRecordY = -1f
+    private var lastGlobalRecordAtMs = 0L
+    private var lastGlobalRecordAction = ""
 
     private var repeatCount = 1
     private var activeMacroId = "default"
@@ -140,11 +142,33 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!isRecording || recordOverlayView != null || event == null) return
+        if (!isRecording || event == null) return
         val isClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         val isLongClick = event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
         if (!isClick && !isLongClick) return
         val pkg = event.packageName?.toString() ?: return
+
+        // Capture system NavigationBar clicks even when OS handles the touch above recordOverlayView
+        if (pkg == "com.android.systemui" && isClick) {
+            val src = event.source
+            val viewId = src?.viewIdResourceName?.lowercase().orEmpty()
+            val desc = (event.contentDescription?.toString()
+                ?: src?.contentDescription?.toString()
+                ?: event.text?.joinToString(" ")
+                ?: "").lowercase()
+            val sysAction = when {
+                viewId.endsWith(":id/back") || desc.contains("뒤로") || desc.contains("이전") || desc == "back" -> "BACK"
+                viewId.endsWith(":id/home") || desc == "홈" || desc.contains("홈 화면") || desc == "home" -> "HOME"
+                viewId.endsWith(":id/recent_apps") || desc.contains("최근") || desc.contains("recent") || desc.contains("overview") -> "RECENTS"
+                else -> null
+            }
+            if (sysAction != null) {
+                recordGlobalActionFromSystem(sysAction, executeNow = false)
+                return
+            }
+        }
+
+        if (recordOverlayView != null) return
         if (pkg == packageName) return
         val src = event.source ?: return
         if (src.isPassword) return
@@ -517,6 +541,37 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         return performGlobalAction(code)
     }
 
+    private fun recordGlobalActionFromSystem(actionName: String, executeNow: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (actionName == lastGlobalRecordAction && (now - lastGlobalRecordAtMs) < 450L) {
+            if (executeNow) performGlobalActionStep(actionName)
+            return
+        }
+        val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60_000L) else 450L
+        lastRecordAtMs = now
+        lastGlobalRecordAtMs = now
+        lastGlobalRecordAction = actionName
+        if (steps.isNotEmpty()) {
+            steps[steps.lastIndex] = steps.last().copy(delayAfterMs = gap)
+        }
+        val id = nextStepId++
+        steps.add(
+            MacroStep(
+                id = id,
+                order = steps.size,
+                kind = StepKind.GLOBAL_ACTION,
+                durationMs = 60L,
+                delayAfterMs = 450L,
+                targetText = actionName,
+            ),
+        )
+        persistScript()
+        updateStatus("녹화 중 (${steps.size}스텝 · 시스템[$actionName] · 지연 ${gap}ms)")
+        if (executeNow) {
+            performGlobalActionStep(actionName)
+        }
+    }
+
     private fun toggleRecording() {
         if (stateMachine.state == SessionState.RUNNING) return
         isRecording = !isRecording
@@ -602,29 +657,16 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                                 if (isSwipe && (upY - downY) > bounds.heightPx * 0.35f) "QUICK_SETTINGS" else "NOTIFICATIONS"
                             }
                             navBarZone > 0f && downY >= (bounds.heightPx - navBarZone) -> {
-                                val third = bounds.widthPx / 3f
                                 when {
-                                    downX < third -> "RECENTS"
-                                    downX > third * 2f -> "BACK"
+                                    downX < bounds.widthPx * 0.37f -> "RECENTS"
+                                    downX > bounds.widthPx * 0.63f -> "BACK"
                                     else -> "HOME"
                                 }
                             }
                             else -> null
                         }
                         if (systemBarAction != null) {
-                            steps.add(
-                                MacroStep(
-                                    id = id,
-                                    order = idx,
-                                    kind = StepKind.GLOBAL_ACTION,
-                                    durationMs = 60L,
-                                    delayAfterMs = 450L,
-                                    targetText = systemBarAction,
-                                ),
-                            )
-                            persistScript()
-                            updateStatus("녹화 중 (${steps.size}스텝 · 시스템[$systemBarAction] · 지연 ${gap}ms)")
-                            performGlobalActionStep(systemBarAction)
+                            recordGlobalActionFromSystem(systemBarAction, executeNow = true)
                             return@setOnTouchListener true
                         }
 
