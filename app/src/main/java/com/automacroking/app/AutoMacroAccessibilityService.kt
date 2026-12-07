@@ -1478,6 +1478,67 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             card.addView(globalBtn)
         }
 
+        val bounds = currentBounds()
+        var editStartX: EditText? = null
+        var editStartY: EditText? = null
+        var editEndX: EditText? = null
+        var editEndY: EditText? = null
+        if (step.kind == StepKind.TAP || step.kind == StepKind.LONG_PRESS || step.kind == StepKind.SWIPE) {
+            val startPx = step.start?.let { CoordinateTransform.toPixel(it, bounds) }
+            card.addView(TextView(this).apply {
+                text = if (step.kind == StepKind.SWIPE) "시작 좌표 X / Y (px)" else "터치 좌표 X / Y (px)"
+                setTextColor(Color.rgb(203, 213, 225))
+                textSize = 12f
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            val xyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            editStartX = EditText(this).apply {
+                setText((startPx?.first?.toInt() ?: (bounds.widthPx / 2)).toString())
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.rgb(38, 46, 66))
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            }
+            editStartY = EditText(this).apply {
+                setText((startPx?.second?.toInt() ?: (bounds.heightPx / 2)).toString())
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.rgb(38, 46, 66))
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            }
+            xyRow.addView(editStartX, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+            xyRow.addView(editStartY, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(xyRow)
+
+            if (step.kind == StepKind.SWIPE) {
+                val endPx = step.end?.let { CoordinateTransform.toPixel(it, bounds) }
+                card.addView(TextView(this).apply {
+                    text = "도착 좌표 X / Y (px)"
+                    setTextColor(Color.rgb(203, 213, 225))
+                    textSize = 12f
+                    setPadding(0, dp(8), 0, dp(4))
+                })
+                val endRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                editEndX = EditText(this).apply {
+                    setText((endPx?.first?.toInt() ?: (bounds.widthPx / 2)).toString())
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.rgb(38, 46, 66))
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                }
+                editEndY = EditText(this).apply {
+                    setText((endPx?.second?.toInt() ?: (bounds.heightPx / 3)).toString())
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.rgb(38, 46, 66))
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                }
+                endRow.addView(editEndX, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+                endRow.addView(editEndY, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                card.addView(endRow)
+            }
+        }
+
         val labelDuration = TextView(this).apply {
             text = "유지/터치 시간 (ms)"
             setTextColor(Color.rgb(203, 213, 225))
@@ -1538,6 +1599,15 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
 
+        orderRow.addView(makeChip("복제", Color.rgb(14, 116, 144)) {
+            val copy = step.copy(id = nextStepId++)
+            steps.add(stepIndex + 1, copy)
+            persistScript()
+            rebuildStepMarkers()
+            updateStatus("스텝 #${stepIndex + 1} 복제됨")
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+
         orderRow.addView(makeChip("삭제", Color.rgb(185, 28, 28)) {
             steps.removeAt(stepIndex)
             persistScript()
@@ -1563,7 +1633,23 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 StepKind.GLOBAL_ACTION -> selectedGlobalAction
                 else -> editTargetText?.text?.toString()?.trim() ?: step.targetText
             }
+            val newStart = if (editStartX != null && editStartY != null) {
+                val px = editStartX.text.toString().toFloatOrNull()?.coerceIn(0f, bounds.widthPx.toFloat())
+                val py = editStartY.text.toString().toFloatOrNull()?.coerceIn(0f, bounds.heightPx.toFloat())
+                if (px != null && py != null) CoordinateTransform.fromPixel(step.id, step.order, px, py, bounds) else step.start
+            } else {
+                step.start
+            }
+            val newEnd = if (editEndX != null && editEndY != null) {
+                val ex = editEndX.text.toString().toFloatOrNull()?.coerceIn(0f, bounds.widthPx.toFloat())
+                val ey = editEndY.text.toString().toFloatOrNull()?.coerceIn(0f, bounds.heightPx.toFloat())
+                if (ex != null && ey != null) CoordinateTransform.fromPixel(step.id, step.order, ex, ey, bounds) else step.end
+            } else {
+                step.end
+            }
             steps[stepIndex] = step.copy(
+                start = newStart,
+                end = newEnd,
                 durationMs = newDur,
                 delayAfterMs = newDelay,
                 targetText = if ((step.kind == StepKind.FIND_TAP || step.kind == StepKind.WAIT_FOR_TEXT) && newTarget.isEmpty()) step.targetText else newTarget,
@@ -1911,7 +1997,18 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     }
                 }
                 btnDown.setPadding(dp(8), dp(7), dp(8), dp(7))
-                rowWrap.addView(btnDown, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                rowWrap.addView(btnDown, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(3)
+                })
+                val btnDel = makeChip("✕", Color.rgb(153, 27, 27)) {
+                    steps.removeAt(idx)
+                    persistScript()
+                    rebuildStepMarkers()
+                    updateStatus("스텝 #${idx + 1} 삭제 (남은 ${steps.size}개)")
+                    showStepListPopup()
+                }
+                btnDel.setPadding(dp(8), dp(7), dp(8), dp(7))
+                rowWrap.addView(btnDel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                 listBox.addView(rowWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(5)
                 })
