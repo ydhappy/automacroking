@@ -96,6 +96,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var recordBtn: TextView? = null
     private var repeatCycleBtn: TextView? = null
     private var editPopupView: View? = null
+    private var recordOverlayView: View? = null
+    private var recordOverlayParams: WindowManager.LayoutParams? = null
+    private var isForwardingRecordedTouch = false
     private var overlayVisible = false
     private var barCollapsed = false
     private var isRecording = false
@@ -133,7 +136,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!isRecording || event == null) return
+        if (!isRecording || recordOverlayView != null || event == null) return
         val isClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         val isLongClick = event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
         if (!isClick && !isLongClick) return
@@ -252,6 +255,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     fun hideControlBar() {
+        isRecording = false
+        removeRecordOverlay()
         emergencyStop("제어바가 닫혀 실행을 중지했습니다.")
         dismissStepEditPopup()
         clearStepMarkers()
@@ -477,24 +482,219 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         lastRecordAtMs = if (isRecording) SystemClock.elapsedRealtime() else 0L
         lastRecordX = -1f
         lastRecordY = -1f
-        try {
-            val info = serviceInfo
-            if (info != null) {
-                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                    AccessibilityEvent.TYPE_VIEW_CLICKED or
-                    AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
-                info.flags = info.flags or
-                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
-                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-                serviceInfo = info
-            }
-        } catch (_: Exception) {
+        if (isRecording) {
+            dismissStepEditPopup()
+            clearStepMarkers()
+            attachRecordOverlay()
+        } else {
+            removeRecordOverlay()
+            rebuildStepMarkers()
         }
         recordBtn?.text = if (isRecording) "■ 녹화중" else "● 녹화"
         (recordBtn?.background as? GradientDrawable)?.setColor(
             if (isRecording) Color.rgb(220, 38, 38) else Color.rgb(88, 28, 135),
         )
-        updateStatus(if (isRecording) "녹화 시작 — 다른 앱 버튼 탭·길게누르기 자동 기록" else "녹화 종료 (총 ${steps.size}개)")
+        updateStatus(
+            if (isRecording) "녹화 중 — 화면 어디든 터치·길게누르기·스와이프 기록 (제어바 제외)"
+            else "녹화 종료 (총 ${steps.size}개)",
+        )
+    }
+
+    private fun attachRecordOverlay() {
+        if (recordOverlayView != null) return
+        val density = resources.displayMetrics.density
+        val view = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(14, 220, 38, 38))
+                setStroke((density * 2f).toInt().coerceAtLeast(2), Color.argb(140, 220, 38, 38))
+            }
+            var downX = 0f
+            var downY = 0f
+            var downTime = 0L
+            setOnTouchListener { _, ev ->
+                if (!isRecording || isForwardingRecordedTouch) return@setOnTouchListener false
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = ev.rawX
+                        downY = ev.rawY
+                        downTime = ev.eventTime
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val upX = ev.rawX
+                        val upY = ev.rawY
+                        val holdMs = (ev.eventTime - downTime).coerceIn(40L, 10000L)
+                        val dist = Math.hypot((upX - downX).toDouble(), (upY - downY).toDouble()).toFloat()
+                        val swipeThreshold = density * 24f
+                        val now = SystemClock.elapsedRealtime()
+                        val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 10000L) else 350L
+                        lastRecordAtMs = now
+                        lastRecordX = downX
+                        lastRecordY = downY
+
+                        val bounds = currentBounds()
+                        val id = nextStepId++
+                        val idx = steps.size
+                        val isSwipe = dist > swipeThreshold
+                        val isLongPress = !isSwipe && holdMs >= 450L
+                        val startPt = CoordinateTransform.fromPixel(id, idx, downX, downY, bounds)
+
+                        val (step, label, forwardDur) = when {
+                            isSwipe -> {
+                                val endPt = CoordinateTransform.fromPixel(id, idx, upX, upY, bounds)
+                                val swipeDur = holdMs.coerceIn(150L, 2000L)
+                                Triple(
+                                    MacroStep(
+                                        id = id,
+                                        order = idx,
+                                        kind = StepKind.SWIPE,
+                                        start = startPt,
+                                        end = endPt,
+                                        durationMs = swipeDur,
+                                        delayAfterMs = gap,
+                                    ),
+                                    "스와이프",
+                                    swipeDur,
+                                )
+                            }
+                            isLongPress -> Triple(
+                                MacroStep(
+                                    id = id,
+                                    order = idx,
+                                    kind = StepKind.LONG_PRESS,
+                                    start = startPt,
+                                    durationMs = holdMs,
+                                    delayAfterMs = gap,
+                                ),
+                                "롱탭",
+                                holdMs,
+                            )
+                            else -> Triple(
+                                MacroStep(
+                                    id = id,
+                                    order = idx,
+                                    kind = StepKind.TAP,
+                                    start = startPt,
+                                    durationMs = 60L,
+                                    delayAfterMs = gap,
+                                ),
+                                "탭",
+                                55L,
+                            )
+                        }
+                        steps.add(step)
+                        persistScript()
+                        updateStatus("녹화 중 (${steps.size}스텝 · $label)")
+                        forwardRecordedTouch(downX, downY, upX, upY, isSwipe, forwardDur)
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> true
+                    else -> true
+                }
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        try {
+            windowManager.addView(view, params)
+            recordOverlayView = view
+            recordOverlayParams = params
+            // Keep control bar above the recording capture layer so ■ 녹화중 stays clickable
+            controlBarView?.let { bar ->
+                val barParams = bar.layoutParams as? WindowManager.LayoutParams
+                if (barParams != null) {
+                    try {
+                        windowManager.removeView(bar)
+                        windowManager.addView(bar, barParams)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "녹화 레이어 표시 실패: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun forwardRecordedTouch(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        isSwipe: Boolean,
+        durationMs: Long,
+    ) {
+        val overlay = recordOverlayView ?: return
+        val params = recordOverlayParams ?: return
+        isForwardingRecordedTouch = true
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        try {
+            windowManager.updateViewLayout(overlay, params)
+        } catch (_: Exception) {
+        }
+
+        val restoreRunnable = Runnable { restoreRecordOverlayTouchable() }
+        mainHandler.postDelayed(restoreRunnable, durationMs + 500L)
+
+        mainHandler.postDelayed({
+            val path = Path().apply {
+                moveTo(startX, startY)
+                if (isSwipe) {
+                    lineTo(endX, endY)
+                }
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(40L))
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val dispatched = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        mainHandler.removeCallbacks(restoreRunnable)
+                        restoreRecordOverlayTouchable()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        mainHandler.removeCallbacks(restoreRunnable)
+                        restoreRecordOverlayTouchable()
+                    }
+                },
+                mainHandler,
+            )
+            if (!dispatched) {
+                mainHandler.removeCallbacks(restoreRunnable)
+                restoreRecordOverlayTouchable()
+            }
+        }, 30L)
+    }
+
+    private fun restoreRecordOverlayTouchable() {
+        isForwardingRecordedTouch = false
+        val overlay = recordOverlayView ?: return
+        val params = recordOverlayParams ?: return
+        if (!isRecording) return
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        try {
+            windowManager.updateViewLayout(overlay, params)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun removeRecordOverlay() {
+        isForwardingRecordedTouch = false
+        recordOverlayView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        recordOverlayView = null
+        recordOverlayParams = null
     }
 
     private fun startExecution(fromIteration: Int = 1, fromIndex: Int = 0) {
@@ -773,7 +973,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     private fun rebuildStepMarkers() {
         clearStepMarkers()
-        if (!overlayVisible) return
+        if (!overlayVisible || isRecording) return
         val bounds = currentBounds()
         steps.forEachIndexed { index, step ->
             when (step.kind) {
@@ -973,9 +1173,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         })
 
         var editTargetText: EditText? = null
-        if (step.kind == StepKind.FIND_TAP || step.kind == StepKind.SET_TEXT) {
+        var selectedGlobalAction = step.targetText.ifBlank { "BACK" }.uppercase()
+        if (step.kind == StepKind.FIND_TAP || step.kind == StepKind.SET_TEXT || step.kind == StepKind.WAIT_FOR_TEXT) {
             card.addView(TextView(this).apply {
-                text = if (step.kind == StepKind.FIND_TAP) "찾을 글자 (쉼표 , 로 여러 개 지정)" else "입력할 텍스트 ({count}, {date}, {time})"
+                text = when (step.kind) {
+                    StepKind.FIND_TAP -> "찾을 글자 (쉼표 , 로 여러 개 지정)"
+                    StepKind.WAIT_FOR_TEXT -> "대기할 글자 (쉼표 , 로 여러 개 지정)"
+                    else -> "입력할 텍스트 ({count}, {date}, {time})"
+                }
                 setTextColor(Color.rgb(203, 213, 225))
                 textSize = 12f
                 setPadding(0, dp(10), 0, dp(4))
@@ -988,6 +1193,28 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             }
             card.addView(editTargetText)
+        } else if (step.kind == StepKind.GLOBAL_ACTION) {
+            card.addView(TextView(this).apply {
+                text = "시스템 동작 선택"
+                setTextColor(Color.rgb(203, 213, 225))
+                textSize = 12f
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            fun globalLabel(code: String) = when (code) {
+                "HOME" -> "홈 (HOME)"
+                "RECENTS" -> "최근앱 (RECENTS)"
+                else -> "뒤로 (BACK)"
+            }
+            lateinit var globalBtn: TextView
+            globalBtn = makeChip(globalLabel(selectedGlobalAction), Color.rgb(51, 65, 85)) {
+                selectedGlobalAction = when (selectedGlobalAction) {
+                    "BACK" -> "HOME"
+                    "HOME" -> "RECENTS"
+                    else -> "BACK"
+                }
+                globalBtn.text = globalLabel(selectedGlobalAction)
+            }
+            card.addView(globalBtn)
         }
 
         val labelDuration = TextView(this).apply {
@@ -1068,13 +1295,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
 
         actionRow.addView(makeChip("저장", Color.rgb(14, 165, 233)) {
-            val newDur = editDuration.text.toString().toLongOrNull()?.coerceIn(20L, 10000L) ?: step.durationMs
+            val maxDur = if (step.kind == StepKind.WAIT || step.kind == StepKind.WAIT_FOR_TEXT) 60000L else 10000L
+            val newDur = editDuration.text.toString().toLongOrNull()?.coerceIn(20L, maxDur) ?: step.durationMs
             val newDelay = editDelay.text.toString().toLongOrNull()?.coerceIn(0L, 60000L) ?: step.delayAfterMs
-            val newTarget = editTargetText?.text?.toString()?.trim() ?: step.targetText
+            val newTarget = when (step.kind) {
+                StepKind.GLOBAL_ACTION -> selectedGlobalAction
+                else -> editTargetText?.text?.toString()?.trim() ?: step.targetText
+            }
             steps[stepIndex] = step.copy(
                 durationMs = newDur,
                 delayAfterMs = newDelay,
-                targetText = if (step.kind == StepKind.FIND_TAP && newTarget.isEmpty()) step.targetText else newTarget,
+                targetText = if ((step.kind == StepKind.FIND_TAP || step.kind == StepKind.WAIT_FOR_TEXT) && newTarget.isEmpty()) step.targetText else newTarget,
             )
             persistScript()
             dismissStepEditPopup()
