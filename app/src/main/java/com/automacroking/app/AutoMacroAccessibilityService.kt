@@ -143,10 +143,50 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isRecording || event == null) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName) return
+
+        // Capture keyboard / text input during recording even while recordOverlayView is attached
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            val src = event.source
+            if (src?.isPassword == true) return
+            if (event.addedCount == 0 && event.removedCount == 0) return
+            val typed = event.text?.joinToString("")?.trim()?.ifEmpty {
+                src?.text?.toString()?.trim().orEmpty()
+            }.orEmpty()
+            if (typed.isEmpty()) return
+
+            val now = SystemClock.elapsedRealtime()
+            val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60_000L) else 450L
+            val last = steps.lastOrNull()
+            if (last != null && last.kind == StepKind.SET_TEXT && (now - lastRecordAtMs) < 3000L) {
+                steps[steps.lastIndex] = last.copy(targetText = typed)
+            } else {
+                if (steps.isNotEmpty()) {
+                    steps[steps.lastIndex] = steps.last().copy(delayAfterMs = gap)
+                }
+                val id = nextStepId++
+                steps.add(
+                    MacroStep(
+                        id = id,
+                        order = steps.size,
+                        kind = StepKind.SET_TEXT,
+                        durationMs = 60L,
+                        delayAfterMs = 450L,
+                        textMode = "REPLACE_ALL",
+                        targetText = typed,
+                    ),
+                )
+            }
+            lastRecordAtMs = now
+            persistScript()
+            updateStatus("녹화 중 (${steps.size}스텝 · 입력[$typed])")
+            return
+        }
+
         val isClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         val isLongClick = event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
         if (!isClick && !isLongClick) return
-        val pkg = event.packageName?.toString() ?: return
 
         // Capture system NavigationBar clicks even when OS handles the touch above recordOverlayView
         if (pkg == "com.android.systemui" && isClick) {
@@ -483,6 +523,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             findText = step.findText,
             vars = vars,
         )
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
         }
@@ -1476,8 +1517,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 steps.add(stepIndex - 1, movedStep)
                 persistScript()
                 rebuildStepMarkers()
-                dismissStepEditPopup()
                 updateStatus("스텝 순서 앞으로 이동")
+                showStepListPopup()
             }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
 
@@ -1487,8 +1528,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 steps.add(stepIndex + 1, movedStep)
                 persistScript()
                 rebuildStepMarkers()
-                dismissStepEditPopup()
                 updateStatus("스텝 순서 뒤로 이동")
+                showStepListPopup()
             }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
 
@@ -1496,8 +1537,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             steps.removeAt(stepIndex)
             persistScript()
             rebuildStepMarkers()
-            dismissStepEditPopup()
             updateStatus("스텝 #${stepIndex + 1} 삭제 (남은 ${steps.size}개)")
+            showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(orderRow)
 
@@ -1506,7 +1547,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             setPadding(0, dp(10), 0, 0)
         }
         actionRow.addView(makeChip("취소", Color.rgb(71, 85, 105)) {
-            dismissStepEditPopup()
+            showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
 
         actionRow.addView(makeChip("저장", Color.rgb(14, 165, 233)) {
@@ -1523,8 +1564,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 targetText = if ((step.kind == StepKind.FIND_TAP || step.kind == StepKind.WAIT_FOR_TEXT) && newTarget.isEmpty()) step.targetText else newTarget,
             )
             persistScript()
-            dismissStepEditPopup()
+            rebuildStepMarkers()
             updateStatus("스텝 #${stepIndex + 1} 저장 (${newDur}ms / 대기 ${newDelay}ms)")
+            showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(actionRow)
 
@@ -1810,11 +1852,42 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                     StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [${s.targetText}]"
                     StepKind.LAUNCH_APP -> "#${idx + 1} 앱실행 [${s.findText.ifBlank { s.targetText }}]"
                 }
+                val rowWrap = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
                 val item = makeChip(summary, Color.rgb(38, 46, 66)) {
                     showStepEditPopup(idx)
                 }
                 item.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                listBox.addView(item, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rowWrap.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                })
+                val btnUp = makeChip("▲", if (idx > 0) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59)) {
+                    if (idx > 0) {
+                        val moved = steps.removeAt(idx)
+                        steps.add(idx - 1, moved)
+                        persistScript()
+                        rebuildStepMarkers()
+                        showStepListPopup()
+                    }
+                }
+                btnUp.setPadding(dp(8), dp(7), dp(8), dp(7))
+                rowWrap.addView(btnUp, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(3)
+                })
+                val btnDown = makeChip("▼", if (idx < steps.lastIndex) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59)) {
+                    if (idx < steps.lastIndex) {
+                        val moved = steps.removeAt(idx)
+                        steps.add(idx + 1, moved)
+                        persistScript()
+                        rebuildStepMarkers()
+                        showStepListPopup()
+                    }
+                }
+                btnDown.setPadding(dp(8), dp(7), dp(8), dp(7))
+                rowWrap.addView(btnDown, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                listBox.addView(rowWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(5)
                 })
             }
