@@ -105,6 +105,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private val pixelOcrHelper by lazy { PixelOcrHelper() }
     private var overlayVisible = false
     private var barCollapsed = false
+    private var markersVisible = true
+    private var markersToggleBtn: TextView? = null
     private var isRecording = false
     private var lastRecordAtMs = 0L
     private var lastRecordX = -1f
@@ -944,6 +946,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     private fun startExecution(fromIteration: Int = 1, fromIndex: Int = 0) {
+        if (isRecording) {
+            toggleRecording()
+        }
         if (steps.isEmpty()) {
             addTapStep()
         }
@@ -1223,7 +1228,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     private fun rebuildStepMarkers() {
         clearStepMarkers()
-        if (!overlayVisible || isRecording) return
+        if (!overlayVisible || isRecording || !markersVisible) return
         val bounds = currentBounds()
         steps.forEachIndexed { index, step ->
             when (step.kind) {
@@ -1827,6 +1832,13 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         quickRow.addView(makeChip("-삭제", Color.rgb(185, 28, 28)) {
             removeLastStep()
             showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("🗑비우기", Color.rgb(127, 29, 29)) {
+            steps.clear()
+            persistScript()
+            rebuildStepMarkers()
+            updateStatus("모든 스텝 비움 (0개)")
+            showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(quickRow)
 
@@ -1840,16 +1852,29 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 setPadding(0, dp(12), 0, dp(12))
             })
         } else {
+            val bounds = currentBounds()
             steps.forEachIndexed { idx, s ->
+                val coordStr = s.start?.let {
+                    val px = CoordinateTransform.toPixel(it, bounds)
+                    "${px.first.toInt()},${px.second.toInt()}"
+                } ?: "-"
+                val sysKo = when (s.targetText.uppercase()) {
+                    "BACK" -> "뒤로"
+                    "HOME" -> "홈"
+                    "RECENTS" -> "최근앱"
+                    "NOTIFICATIONS" -> "알림바"
+                    "QUICK_SETTINGS" -> "빠른설정"
+                    else -> s.targetText
+                }
                 val summary = when (s.kind) {
-                    StepKind.TAP -> "#${idx + 1} 탭 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
-                    StepKind.LONG_PRESS -> "#${idx + 1} 롱탭 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
-                    StepKind.SWIPE -> "#${idx + 1} 스와이프 (${s.durationMs}ms · 대기 ${s.delayAfterMs}ms)"
+                    StepKind.TAP -> "#${idx + 1} 탭 ($coordStr · 대기 ${s.delayAfterMs}ms)"
+                    StepKind.LONG_PRESS -> "#${idx + 1} 롱탭 ($coordStr · ${s.durationMs}ms)"
+                    StepKind.SWIPE -> "#${idx + 1} 스와이프 ($coordStr · ${s.durationMs}ms)"
                     StepKind.WAIT -> "#${idx + 1} 대기 (${s.durationMs}ms)"
                     StepKind.FIND_TAP -> "#${idx + 1} 글자탭 [${s.targetText}]"
-                    StepKind.SET_TEXT -> "#${idx + 1} 입력 [${s.textMode}] ${s.targetText}"
+                    StepKind.SET_TEXT -> "#${idx + 1} 입력 \"${s.targetText}\""
                     StepKind.WAIT_FOR_TEXT -> "#${idx + 1} 조건대기 [${s.targetText}] (${s.durationMs}ms)"
-                    StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [${s.targetText}]"
+                    StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [$sysKo]"
                     StepKind.LAUNCH_APP -> "#${idx + 1} 앱실행 [${s.findText.ifBlank { s.targetText }}]"
                 }
                 val rowWrap = LinearLayout(this).apply {
@@ -2005,7 +2030,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
     private fun setMarkersTouchable(touchable: Boolean) {
         markerViews.forEach { view ->
-            view.alpha = if (touchable) 1.0f else 0.45f
+            view.alpha = if (touchable) 1.0f else 0.2f
             val lp = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
             lp.flags = if (touchable) {
                 lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -2088,6 +2113,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
         recordOcrBtn = btnOcrToggle
 
+        val btnMarkers = makeChip(
+            if (markersVisible) "👁" else "🚫",
+            if (markersVisible) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59),
+        ) {
+            markersVisible = !markersVisible
+            markersToggleBtn?.text = if (markersVisible) "👁" else "🚫"
+            if (markersVisible) rebuildStepMarkers() else clearStepMarkers()
+            updateStatus(if (markersVisible) "번호 마커 표시됨" else "번호 마커 숨김")
+        }
+        markersToggleBtn = btnMarkers
+
         val btnCollapse = makeChip(if (barCollapsed) "▸" else "▾", Color.rgb(51, 65, 85)) {
             barCollapsed = !barCollapsed
             editRowView?.visibility = if (barCollapsed) View.GONE else View.VISIBLE
@@ -2100,8 +2136,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
 
         headerRow.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        headerRow.addView(btnOcrToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
-        headerRow.addView(btnCollapse, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        headerRow.addView(btnOcrToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(3) })
+        headerRow.addView(btnMarkers, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(3) })
+        headerRow.addView(btnCollapse, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(3) })
         headerRow.addView(btnClose, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(headerRow)
 
@@ -2223,6 +2260,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         pauseResumeBtn?.text = if (paused) "▶ 재개" else "⏸ 정지"
         pauseResumeBtn?.isEnabled = running || paused
         pauseResumeBtn?.alpha = if (running || paused) 1.0f else 0.5f
+        editRowView?.visibility = if (running || barCollapsed) View.GONE else View.VISIBLE
     }
 
     private fun updateStatus(msg: String) {

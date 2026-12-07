@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.accessibility.AccessibilityManager
@@ -81,6 +82,7 @@ class MainActivity : AppCompatActivity() {
             if (svc.isOverlayShown()) {
                 svc.hideControlBar()
             } else {
+                maybeRequestBatteryOptimizationExemption()
                 svc.showControlBar()
             }
             refreshUi()
@@ -94,6 +96,23 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btn_run_logs).setOnClickListener {
             showRunLogsDialog()
+        }
+    }
+
+    private fun maybeRequestBatteryOptimizationExemption() {
+        val prefs = getSharedPreferences("automacroking_s1_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("battery_prompted", false)) return
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        prefs.edit().putBoolean("battery_prompted", true).apply()
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        } catch (_: Exception) {
         }
     }
 
