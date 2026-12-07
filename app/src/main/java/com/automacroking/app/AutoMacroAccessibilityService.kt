@@ -1679,7 +1679,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
     }
 
-    private fun showAddFindTapPopup() {
+    private fun showAddFindTapPopup(returnToList: Boolean = false) {
         if (stateMachine.state == SessionState.RUNNING) return
         dismissStepEditPopup()
         val defaultQuery = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -1725,13 +1725,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(12), 0, 0)
         }
-        row.addView(makeChip("취소", Color.rgb(71, 85, 105)) { dismissStepEditPopup() },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        row.addView(makeChip("취소", Color.rgb(71, 85, 105)) {
+            if (returnToList) showStepListPopup() else dismissStepEditPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         row.addView(makeChip("스텝 추가", Color.rgb(126, 34, 206)) {
             val q = edit.text.toString().trim().ifEmpty { "확인" }
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_TARGET_TEXT, q).apply()
             addFindTapStep(q)
-            dismissStepEditPopup()
+            if (returnToList) showStepListPopup() else dismissStepEditPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f))
         card.addView(row)
 
@@ -1750,7 +1751,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
     }
 
-    private fun showAddSetTextPopup() {
+    private fun showAddSetTextPopup(returnToList: Boolean = false) {
         if (stateMachine.state == SessionState.RUNNING) return
         dismissStepEditPopup()
         var selectedMode = TextEditMode.REPLACE_ALL
@@ -1826,15 +1827,16 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(12), 0, 0)
         }
-        row.addView(makeChip("취소", Color.rgb(71, 85, 105)) { dismissStepEditPopup() },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        row.addView(makeChip("취소", Color.rgb(71, 85, 105)) {
+            if (returnToList) showStepListPopup() else dismissStepEditPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         row.addView(makeChip("스텝 추가", Color.rgb(14, 165, 233)) {
             addSetTextStep(
                 payload = editPayload.text.toString(),
                 mode = selectedMode,
                 findText = editFind.text.toString(),
             )
-            dismissStepEditPopup()
+            if (returnToList) showStepListPopup() else dismissStepEditPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f))
         card.addView(row)
 
@@ -1871,149 +1873,176 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             }
             setOnClickListener { }
         }
-        card.addView(TextView(this).apply {
+        val titleView = TextView(this).apply {
             text = "📋 $activeMacroName · 스텝 목록 (${steps.size}개)"
             setTextColor(Color.WHITE)
             textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
-        })
-
-        val quickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(8))
         }
-        quickRow.addView(makeChip("+대기", Color.rgb(79, 70, 229)) {
+        card.addView(titleView)
+
+        val scroll = ScrollView(this)
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        lateinit var refreshListItems: () -> Unit
+        refreshListItems = {
+            val savedScrollY = scroll.scrollY
+            titleView.text = "📋 $activeMacroName · 스텝 목록 (${steps.size}개)"
+            listBox.removeAllViews()
+            if (steps.isEmpty()) {
+                listBox.addView(TextView(this).apply {
+                    text = "아직 추가된 스텝이 없습니다."
+                    setTextColor(Color.rgb(148, 163, 184))
+                    textSize = 12.5f
+                    setPadding(0, dp(12), 0, dp(12))
+                })
+            } else {
+                val bounds = currentBounds()
+                steps.forEachIndexed { idx, s ->
+                    val coordStr = s.start?.let {
+                        val px = CoordinateTransform.toPixel(it, bounds)
+                        "${px.xPx.toInt()},${px.yPx.toInt()}"
+                    } ?: "-"
+                    val sysKo = when (s.targetText.uppercase()) {
+                        "BACK" -> "뒤로"
+                        "HOME" -> "홈"
+                        "RECENTS" -> "최근앱"
+                        "NOTIFICATIONS" -> "알림바"
+                        "QUICK_SETTINGS" -> "빠른설정"
+                        else -> s.targetText
+                    }
+                    val summary = when (s.kind) {
+                        StepKind.TAP -> "#${idx + 1} 탭 ($coordStr · 대기 ${s.delayAfterMs}ms)"
+                        StepKind.LONG_PRESS -> "#${idx + 1} 롱탭 ($coordStr · ${s.durationMs}ms)"
+                        StepKind.SWIPE -> "#${idx + 1} 스와이프 ($coordStr · ${s.durationMs}ms)"
+                        StepKind.WAIT -> "#${idx + 1} 대기 (${s.durationMs}ms)"
+                        StepKind.FIND_TAP -> "#${idx + 1} 글자OCR [${s.targetText}]"
+                        StepKind.SET_TEXT -> "#${idx + 1} 입력 \"${s.targetText}\""
+                        StepKind.WAIT_FOR_TEXT -> "#${idx + 1} 조건대기 [${s.targetText}] (${s.durationMs}ms)"
+                        StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [$sysKo]"
+                        StepKind.LAUNCH_APP -> "#${idx + 1} 앱실행 [${s.findText.ifBlank { s.targetText }}]"
+                    }
+                    val rowWrap = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val item = makeChip(summary, Color.rgb(38, 46, 66)) {
+                        showStepEditPopup(idx)
+                    }
+                    item.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    rowWrap.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(4)
+                    })
+                    val btnUp = makeChip("▲", if (idx > 0) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59)) {
+                        if (idx > 0) {
+                            val moved = steps.removeAt(idx)
+                            steps.add(idx - 1, moved)
+                            persistScript()
+                            rebuildStepMarkers()
+                            refreshListItems()
+                        }
+                    }
+                    btnUp.setPadding(dp(8), dp(7), dp(8), dp(7))
+                    rowWrap.addView(btnUp, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(3)
+                    })
+                    val btnDown = makeChip("▼", if (idx < steps.lastIndex) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59)) {
+                        if (idx < steps.lastIndex) {
+                            val moved = steps.removeAt(idx)
+                            steps.add(idx + 1, moved)
+                            persistScript()
+                            rebuildStepMarkers()
+                            refreshListItems()
+                        }
+                    }
+                    btnDown.setPadding(dp(8), dp(7), dp(8), dp(7))
+                    rowWrap.addView(btnDown, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(3)
+                    })
+                    val btnDel = makeChip("✕", Color.rgb(153, 27, 27)) {
+                        steps.removeAt(idx)
+                        persistScript()
+                        rebuildStepMarkers()
+                        updateStatus("스텝 #${idx + 1} 삭제 (남은 ${steps.size}개)")
+                        refreshListItems()
+                    }
+                    btnDel.setPadding(dp(8), dp(7), dp(8), dp(7))
+                    rowWrap.addView(btnDel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    listBox.addView(rowWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(5)
+                    })
+                }
+            }
+            scroll.post { scroll.scrollTo(0, savedScrollY) }
+        }
+
+        val quickRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        quickRow1.addView(makeChip("+탭", Color.rgb(14, 116, 144)) {
+            addTapStep()
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow1.addView(makeChip("+롱탭", Color.rgb(109, 40, 217)) {
+            addLongPressStep()
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow1.addView(makeChip("+스와", Color.rgb(180, 83, 9)) {
+            addSwipeStep()
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow1.addView(makeChip("+대기", Color.rgb(79, 70, 229)) {
             addWaitStep()
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("+조건대기", Color.rgb(14, 116, 144)) {
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow1.addView(makeChip("+글자OCR", Color.rgb(126, 34, 206)) {
+            showAddFindTapPopup(returnToList = true)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f))
+        card.addView(quickRow1)
+
+        val quickRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        quickRow2.addView(makeChip("+조건대기", Color.rgb(14, 116, 144)) {
             val q = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TARGET_TEXT, "확인") ?: "확인"
             val idx = steps.size
             val id = nextStepId++
             steps.add(MacroStep(id = id, order = idx, kind = StepKind.WAIT_FOR_TEXT, durationMs = 10000L, delayAfterMs = 300L, targetText = q))
             persistScript()
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("+롱탭", Color.rgb(109, 40, 217)) {
-            addLongPressStep()
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("+뒤로", Color.rgb(51, 65, 85)) {
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(3) })
+        quickRow2.addView(makeChip("+입력", Color.rgb(2, 132, 199)) {
+            showAddSetTextPopup(returnToList = true)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow2.addView(makeChip("+뒤로", Color.rgb(51, 65, 85)) {
             val idx = steps.size
             val id = nextStepId++
             steps.add(MacroStep(id = id, order = idx, kind = StepKind.GLOBAL_ACTION, durationMs = 60L, delayAfterMs = 350L, targetText = "BACK"))
             persistScript()
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("+알림", Color.rgb(30, 64, 175)) {
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow2.addView(makeChip("+알림", Color.rgb(30, 64, 175)) {
             val idx = steps.size
             val id = nextStepId++
             steps.add(MacroStep(id = id, order = idx, kind = StepKind.GLOBAL_ACTION, durationMs = 60L, delayAfterMs = 450L, targetText = "NOTIFICATIONS"))
             persistScript()
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("+앱실행", Color.rgb(2, 132, 199)) {
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        quickRow2.addView(makeChip("+앱", Color.rgb(2, 132, 199)) {
             showAppPickerPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("-삭제", Color.rgb(185, 28, 28)) {
-            removeLastStep()
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        quickRow.addView(makeChip("🗑비우기", Color.rgb(127, 29, 29)) {
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(3) })
+        quickRow2.addView(makeChip("🗑비움", Color.rgb(127, 29, 29)) {
             steps.clear()
             persistScript()
             rebuildStepMarkers()
             updateStatus("모든 스텝 비움 (0개)")
-            showStepListPopup()
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(quickRow)
+            refreshListItems()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f))
+        card.addView(quickRow2)
 
-        val scroll = ScrollView(this)
-        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (steps.isEmpty()) {
-            listBox.addView(TextView(this).apply {
-                text = "아직 추가된 스텝이 없습니다."
-                setTextColor(Color.rgb(148, 163, 184))
-                textSize = 12.5f
-                setPadding(0, dp(12), 0, dp(12))
-            })
-        } else {
-            val bounds = currentBounds()
-            steps.forEachIndexed { idx, s ->
-                val coordStr = s.start?.let {
-                    val px = CoordinateTransform.toPixel(it, bounds)
-                    "${px.xPx.toInt()},${px.yPx.toInt()}"
-                } ?: "-"
-                val sysKo = when (s.targetText.uppercase()) {
-                    "BACK" -> "뒤로"
-                    "HOME" -> "홈"
-                    "RECENTS" -> "최근앱"
-                    "NOTIFICATIONS" -> "알림바"
-                    "QUICK_SETTINGS" -> "빠른설정"
-                    else -> s.targetText
-                }
-                val summary = when (s.kind) {
-                    StepKind.TAP -> "#${idx + 1} 탭 ($coordStr · 대기 ${s.delayAfterMs}ms)"
-                    StepKind.LONG_PRESS -> "#${idx + 1} 롱탭 ($coordStr · ${s.durationMs}ms)"
-                    StepKind.SWIPE -> "#${idx + 1} 스와이프 ($coordStr · ${s.durationMs}ms)"
-                    StepKind.WAIT -> "#${idx + 1} 대기 (${s.durationMs}ms)"
-                    StepKind.FIND_TAP -> "#${idx + 1} 글자탭 [${s.targetText}]"
-                    StepKind.SET_TEXT -> "#${idx + 1} 입력 \"${s.targetText}\""
-                    StepKind.WAIT_FOR_TEXT -> "#${idx + 1} 조건대기 [${s.targetText}] (${s.durationMs}ms)"
-                    StepKind.GLOBAL_ACTION -> "#${idx + 1} 시스템 [$sysKo]"
-                    StepKind.LAUNCH_APP -> "#${idx + 1} 앱실행 [${s.findText.ifBlank { s.targetText }}]"
-                }
-                val rowWrap = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val item = makeChip(summary, Color.rgb(38, 46, 66)) {
-                    showStepEditPopup(idx)
-                }
-                item.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                rowWrap.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(4)
-                })
-                val btnUp = makeChip("▲", if (idx > 0) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59)) {
-                    if (idx > 0) {
-                        val moved = steps.removeAt(idx)
-                        steps.add(idx - 1, moved)
-                        persistScript()
-                        rebuildStepMarkers()
-                        showStepListPopup()
-                    }
-                }
-                btnUp.setPadding(dp(8), dp(7), dp(8), dp(7))
-                rowWrap.addView(btnUp, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(3)
-                })
-                val btnDown = makeChip("▼", if (idx < steps.lastIndex) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59)) {
-                    if (idx < steps.lastIndex) {
-                        val moved = steps.removeAt(idx)
-                        steps.add(idx + 1, moved)
-                        persistScript()
-                        rebuildStepMarkers()
-                        showStepListPopup()
-                    }
-                }
-                btnDown.setPadding(dp(8), dp(7), dp(8), dp(7))
-                rowWrap.addView(btnDown, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(3)
-                })
-                val btnDel = makeChip("✕", Color.rgb(153, 27, 27)) {
-                    steps.removeAt(idx)
-                    persistScript()
-                    rebuildStepMarkers()
-                    updateStatus("스텝 #${idx + 1} 삭제 (남은 ${steps.size}개)")
-                    showStepListPopup()
-                }
-                btnDel.setPadding(dp(8), dp(7), dp(8), dp(7))
-                rowWrap.addView(btnDel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-                listBox.addView(rowWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(5)
-                })
-            }
-        }
+        refreshListItems()
         scroll.addView(listBox)
         card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
 
