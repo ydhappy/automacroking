@@ -7,12 +7,14 @@ androidxCoreKtx = "1.16.0"
 androidxAppcompat = "1.7.1"
 material = "1.13.0"
 junit = "4.13.2"
+mlkitTextKorean = "16.0.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidxCoreKtx" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidxAppcompat" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+mlkit-text-recognition-korean = { group = "com.google.mlkit", name = "text-recognition-korean", version.ref = "mlkitTextKorean" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

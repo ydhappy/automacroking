@@ -101,6 +101,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var isForwardingRecordedTouch = false
     private var recordOcrEnabled = true
     private var recordOcrBtn: TextView? = null
+    private val pixelOcrHelper by lazy { PixelOcrHelper() }
     private var overlayVisible = false
     private var barCollapsed = false
     private var isRecording = false
@@ -376,6 +377,22 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }, delayMs)
     }
 
+    override fun findTextCenterAsync(
+        targetText: String,
+        stepId: Int,
+        bounds: ScreenBounds,
+        onResult: (PixelPoint?) -> Unit,
+    ) {
+        val uiHit = findTextCenter(targetText, stepId, bounds)
+        if (uiHit != null) {
+            onResult(uiHit)
+            return
+        }
+        pixelOcrHelper.findTextCenterOnScreen(this, targetText) { pt ->
+            onResult(pt?.let { PixelPoint(stepId, it.first, it.second) })
+        }
+    }
+
     override fun findTextCenter(
         targetText: String,
         stepId: Int,
@@ -624,6 +641,24 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         steps.add(step)
                         persistScript()
                         updateStatus("녹화 중 (${steps.size}스텝 · $label · 지연 ${gap}ms)")
+                        if (recordOcrEnabled && !isSwipe && !isLongPress && detectedText.isNullOrBlank()) {
+                            val recordedId = id
+                            pixelOcrHelper.recognizeNearPoint(this@AutoMacroAccessibilityService, downX, downY) { ocrText ->
+                                if (!ocrText.isNullOrBlank()) {
+                                    val idxToUpdate = steps.indexOfFirst { it.id == recordedId }
+                                    if (idxToUpdate >= 0) {
+                                        steps[idxToUpdate] = steps[idxToUpdate].copy(
+                                            kind = StepKind.FIND_TAP,
+                                            targetText = ocrText,
+                                        )
+                                        persistScript()
+                                        if (isRecording) {
+                                            updateStatus("녹화 중 (${steps.size}스텝 · OCR[$ocrText] · 지연 ${gap}ms)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         forwardRecordedTouch(downX, downY, upX, upY, isSwipe, forwardDur)
                         true
                     }

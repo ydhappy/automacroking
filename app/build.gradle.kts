@@ -11,8 +11,8 @@ android {
         applicationId = "com.automacroking.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.6.4"
+        versionCode = 14
+        versionName = "0.6.5"
     }
 
     buildFeatures {
@@ -51,6 +51,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
+    implementation(libs.mlkit.text.recognition.korean)
 
     testImplementation(libs.junit)
 }

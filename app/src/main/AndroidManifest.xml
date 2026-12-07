@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!--
       S1~S7 기준 매니페스트.
-      - 네트워크 권한(INTERNET)을 선언하지 않는다: 광고·추적·계정 서버 없음.
+      - 네트워크 권한(INTERNET)을 선언하지 않는다: 광고·추적·계정 서버 없음 (의존성 병합 시에도 제거).
       - Android 11~16 정책 준수: QUERY_ALL_PACKAGES 대신 <queries> MAIN/LAUNCHER 사용.
       - 오버레이·배터리 최적화 제외 권한으로 백그라운드 터치 끊김 방지.
     -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

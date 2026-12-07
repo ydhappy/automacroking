@@ -76,6 +76,15 @@ interface GestureBackend {
         bounds: ScreenBounds,
     ): PixelPoint? = null
 
+    fun findTextCenterAsync(
+        targetText: String,
+        stepId: Int,
+        bounds: ScreenBounds,
+        onResult: (PixelPoint?) -> Unit,
+    ) {
+        onResult(findTextCenter(targetText, stepId, bounds))
+    }
+
     fun performSetText(
         step: MacroStep,
         iteration: Int,
@@ -239,25 +248,27 @@ class SequentialGestureRunner(
             }
 
             StepKind.FIND_TAP -> {
-                val hit = backend.findTextCenter(step.targetText, step.id, bounds)
-                if (hit == null) {
-                    val entry = GestureLogEntry(
-                        sessionId = token.sessionId,
-                        pointId = step.id,
-                        dispatchAccepted = false,
-                        result = ResultStatus.FAILED,
-                        note = "화면 글자 '${step.targetText}' 미발견 (건너뜀)",
-                    )
-                    synchronized(logs) { logs.add(entry) }
-                    onStepLogged(entry)
-                    advance()
-                    return
-                }
-                backend.dispatchTap(hit, token) { accepted, completed ->
-                    val entry = buildEntry(token, step.id, accepted, completed)
-                    synchronized(logs) { logs.add(entry) }
-                    onStepLogged(entry)
-                    advance()
+                backend.findTextCenterAsync(step.targetText, step.id, bounds) { hit ->
+                    if (token.isCancelled) return@findTextCenterAsync
+                    if (hit == null) {
+                        val entry = GestureLogEntry(
+                            sessionId = token.sessionId,
+                            pointId = step.id,
+                            dispatchAccepted = false,
+                            result = ResultStatus.FAILED,
+                            note = "화면 글자 '${step.targetText}' 미발견 (건너뜀)",
+                        )
+                        synchronized(logs) { logs.add(entry) }
+                        onStepLogged(entry)
+                        advance()
+                        return@findTextCenterAsync
+                    }
+                    backend.dispatchTap(hit, token) { accepted, completed ->
+                        val entry = buildEntry(token, step.id, accepted, completed)
+                        synchronized(logs) { logs.add(entry) }
+                        onStepLogged(entry)
+                        advance()
+                    }
                 }
             }
 
@@ -348,18 +359,23 @@ class SequentialGestureRunner(
             onDone(false)
             return
         }
-        val hit = backend.findTextCenter(step.targetText, step.id, bounds)
-        if (hit != null) {
-            onDone(true)
-            return
-        }
-        if (elapsedMs >= timeoutMs) {
-            onDone(false)
-            return
-        }
-        val interval = 500L
-        backend.scheduleDelay(interval, token) {
-            waitForTextLoop(step, bounds, token, elapsedMs + interval, timeoutMs, onDone)
+        backend.findTextCenterAsync(step.targetText, step.id, bounds) { hit ->
+            if (token.isCancelled) {
+                onDone(false)
+                return@findTextCenterAsync
+            }
+            if (hit != null) {
+                onDone(true)
+                return@findTextCenterAsync
+            }
+            if (elapsedMs >= timeoutMs) {
+                onDone(false)
+                return@findTextCenterAsync
+            }
+            val interval = 500L
+            backend.scheduleDelay(interval, token) {
+                waitForTextLoop(step, bounds, token, elapsedMs + interval, timeoutMs, onDone)
+            }
         }
     }
 

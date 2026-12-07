@@ -1,3 +1,5 @@
 -keep class com.automacroking.app.MainActivity { *; }
 -keep class com.automacroking.app.AutoMacroAccessibilityService { *; }
 -keep class com.automacroking.core.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
