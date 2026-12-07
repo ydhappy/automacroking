@@ -1493,14 +1493,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             })
             val xyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             editStartX = EditText(this).apply {
-                setText((startPx?.first?.toInt() ?: (bounds.widthPx / 2)).toString())
+                setText((startPx?.xPx?.toInt() ?: (bounds.widthPx / 2)).toString())
                 inputType = android.text.InputType.TYPE_CLASS_NUMBER
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.rgb(38, 46, 66))
                 setPadding(dp(8), dp(6), dp(8), dp(6))
             }
             editStartY = EditText(this).apply {
-                setText((startPx?.second?.toInt() ?: (bounds.heightPx / 2)).toString())
+                setText((startPx?.yPx?.toInt() ?: (bounds.heightPx / 2)).toString())
                 inputType = android.text.InputType.TYPE_CLASS_NUMBER
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.rgb(38, 46, 66))
@@ -1520,14 +1520,14 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 })
                 val endRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 editEndX = EditText(this).apply {
-                    setText((endPx?.first?.toInt() ?: (bounds.widthPx / 2)).toString())
+                    setText((endPx?.xPx?.toInt() ?: (bounds.widthPx / 2)).toString())
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER
                     setTextColor(Color.WHITE)
                     setBackgroundColor(Color.rgb(38, 46, 66))
                     setPadding(dp(8), dp(6), dp(8), dp(6))
                 }
                 editEndY = EditText(this).apply {
-                    setText((endPx?.second?.toInt() ?: (bounds.heightPx / 3)).toString())
+                    setText((endPx?.yPx?.toInt() ?: (bounds.heightPx / 3)).toString())
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER
                     setTextColor(Color.WHITE)
                     setBackgroundColor(Color.rgb(38, 46, 66))
@@ -1942,7 +1942,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             steps.forEachIndexed { idx, s ->
                 val coordStr = s.start?.let {
                     val px = CoordinateTransform.toPixel(it, bounds)
-                    "${px.first.toInt()},${px.second.toInt()}"
+                    "${px.xPx.toInt()},${px.yPx.toInt()}"
                 } ?: "-"
                 val sysKo = when (s.targetText.uppercase()) {
                     "BACK" -> "뒤로"
