@@ -638,21 +638,13 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val isSwipe = dist > swipeThreshold
                         val isLongPress = !isSwipe && holdMs >= 450L
 
-                        // Detect system bar & gesture-nav edge touches -> GLOBAL_ACTION
+                        // Detect system bar touches -> GLOBAL_ACTION (3-button nav bar only, no edge swipe)
                         val insets = windowManager.currentWindowMetrics.windowInsets
                         val statusInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
                         val navInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
                         val statusBarZone = statusInsets.top.toFloat().coerceAtLeast(dp(24).toFloat())
                         val navBarZone = navInsets.bottom.toFloat()
-                        val edgeZone = dp(28).toFloat()
-                        val isHorizontalEdgeBack = isSwipe &&
-                            kotlin.math.abs(upX - downX) > kotlin.math.abs(upY - downY) &&
-                            (
-                                (downX <= edgeZone && (upX - downX) > dp(32)) ||
-                                    (downX >= (bounds.widthPx - edgeZone) && (downX - upX) > dp(32))
-                                )
                         val systemBarAction: String? = when {
-                            isHorizontalEdgeBack -> "BACK"
                             downY <= statusBarZone -> {
                                 if (isSwipe && (upY - downY) > bounds.heightPx * 0.35f) "QUICK_SETTINGS" else "NOTIFICATIONS"
                             }
