@@ -509,6 +509,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             "BACK" -> GLOBAL_ACTION_BACK
             "HOME" -> GLOBAL_ACTION_HOME
             "RECENTS" -> GLOBAL_ACTION_RECENTS
+            "NOTIFICATIONS" -> GLOBAL_ACTION_NOTIFICATIONS
+            "QUICK_SETTINGS" -> GLOBAL_ACTION_QUICK_SETTINGS
             else -> return false
         }
         return performGlobalAction(code)
@@ -579,6 +581,41 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val idx = steps.size
                         val isSwipe = dist > swipeThreshold
                         val isLongPress = !isSwipe && holdMs >= 450L
+
+                        // Detect system bar touches (notification bar / navigation bar) -> GLOBAL_ACTION
+                        val statusBarZone = dp(40).toFloat()
+                        val navBarZone = dp(52).toFloat()
+                        val systemBarAction: String? = when {
+                            downY <= statusBarZone -> {
+                                if (isSwipe && (upY - downY) > bounds.heightPx * 0.35f) "QUICK_SETTINGS" else "NOTIFICATIONS"
+                            }
+                            downY >= (bounds.heightPx - navBarZone) -> {
+                                val third = bounds.widthPx / 3f
+                                when {
+                                    downX < third -> "RECENTS"
+                                    downX > third * 2f -> "BACK"
+                                    else -> "HOME"
+                                }
+                            }
+                            else -> null
+                        }
+                        if (systemBarAction != null) {
+                            steps.add(
+                                MacroStep(
+                                    id = id,
+                                    order = idx,
+                                    kind = StepKind.GLOBAL_ACTION,
+                                    durationMs = 60L,
+                                    delayAfterMs = 450L,
+                                    targetText = systemBarAction,
+                                ),
+                            )
+                            persistScript()
+                            updateStatus("녹화 중 (${steps.size}스텝 · 시스템[$systemBarAction] · 지연 ${gap}ms)")
+                            performGlobalActionStep(systemBarAction)
+                            return@setOnTouchListener true
+                        }
+
                         val startPt = CoordinateTransform.fromPixel(id, idx, downX, downY, bounds)
                         val detectedText = if (recordOcrEnabled && !isSwipe && !isLongPress) findTextAtPoint(downX, downY) else null
 
@@ -1331,6 +1368,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             fun globalLabel(code: String) = when (code) {
                 "HOME" -> "홈 (HOME)"
                 "RECENTS" -> "최근앱 (RECENTS)"
+                "NOTIFICATIONS" -> "알림바 (NOTIFICATIONS)"
+                "QUICK_SETTINGS" -> "빠른설정 (QUICK_SETTINGS)"
                 else -> "뒤로 (BACK)"
             }
             lateinit var globalBtn: TextView
@@ -1338,6 +1377,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 selectedGlobalAction = when (selectedGlobalAction) {
                     "BACK" -> "HOME"
                     "HOME" -> "RECENTS"
+                    "RECENTS" -> "NOTIFICATIONS"
+                    "NOTIFICATIONS" -> "QUICK_SETTINGS"
                     else -> "BACK"
                 }
                 globalBtn.text = globalLabel(selectedGlobalAction)
@@ -1682,6 +1723,13 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             val idx = steps.size
             val id = nextStepId++
             steps.add(MacroStep(id = id, order = idx, kind = StepKind.GLOBAL_ACTION, durationMs = 60L, delayAfterMs = 350L, targetText = "BACK"))
+            persistScript()
+            showStepListPopup()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        quickRow.addView(makeChip("+알림", Color.rgb(30, 64, 175)) {
+            val idx = steps.size
+            val id = nextStepId++
+            steps.add(MacroStep(id = id, order = idx, kind = StepKind.GLOBAL_ACTION, durationMs = 60L, delayAfterMs = 450L, targetText = "NOTIFICATIONS"))
             persistScript()
             showStepListPopup()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
