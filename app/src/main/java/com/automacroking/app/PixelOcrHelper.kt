@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
+import android.os.SystemClock
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
@@ -23,6 +24,8 @@ class PixelOcrHelper {
     }
     private val ocrExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var lastScreenshotAtMs = 0L
 
     fun recognizeNearPoint(
         service: AccessibilityService,
@@ -128,36 +131,47 @@ class PixelOcrHelper {
         service: AccessibilityService,
         onBitmap: (Bitmap?) -> Unit,
     ) {
-        try {
-            service.takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                ocrExecutor,
-                object : AccessibilityService.TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                        val hwBuffer = screenshot.hardwareBuffer
-                        val soft = try {
-                            val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                            val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
-                            wrapped?.recycle()
-                            copy
-                        } catch (_: Exception) {
-                            null
-                        } finally {
-                            try {
-                                hwBuffer.close()
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastScreenshotAtMs
+        val waitMs = if (lastScreenshotAtMs > 0L && elapsed < 1050L) (1050L - elapsed) else 0L
+        val launchCapture = {
+            lastScreenshotAtMs = SystemClock.elapsedRealtime()
+            try {
+                service.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    ocrExecutor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val soft = try {
+                                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                wrapped?.recycle()
+                                copy
                             } catch (_: Exception) {
+                                null
+                            } finally {
+                                try {
+                                    hwBuffer.close()
+                                } catch (_: Exception) {
+                                }
                             }
+                            onBitmap(soft)
                         }
-                        onBitmap(soft)
-                    }
 
-                    override fun onFailure(errorCode: Int) {
-                        onBitmap(null)
-                    }
-                },
-            )
-        } catch (_: Exception) {
-            onBitmap(null)
+                        override fun onFailure(errorCode: Int) {
+                            onBitmap(null)
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                onBitmap(null)
+            }
+        }
+        if (waitMs > 0L) {
+            mainHandler.postDelayed(launchCapture, waitMs)
+        } else {
+            launchCapture()
         }
     }
 }

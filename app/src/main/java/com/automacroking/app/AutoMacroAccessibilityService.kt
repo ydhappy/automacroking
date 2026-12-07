@@ -21,6 +21,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -582,14 +583,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val isSwipe = dist > swipeThreshold
                         val isLongPress = !isSwipe && holdMs >= 450L
 
-                        // Detect system bar touches (notification bar / navigation bar) -> GLOBAL_ACTION
-                        val statusBarZone = dp(40).toFloat()
-                        val navBarZone = dp(52).toFloat()
+                        // Detect system bar touches using exact WindowInsets (so bottom app tabs are NOT hijacked)
+                        val insets = windowManager.currentWindowMetrics.windowInsets
+                        val statusInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
+                        val navInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+                        val statusBarZone = statusInsets.top.toFloat().coerceAtLeast(dp(24).toFloat())
+                        val navBarZone = navInsets.bottom.toFloat()
                         val systemBarAction: String? = when {
                             downY <= statusBarZone -> {
                                 if (isSwipe && (upY - downY) > bounds.heightPx * 0.35f) "QUICK_SETTINGS" else "NOTIFICATIONS"
                             }
-                            downY >= (bounds.heightPx - navBarZone) -> {
+                            navBarZone > 0f && downY >= (bounds.heightPx - navBarZone) -> {
                                 val third = bounds.widthPx / 3f
                                 when {
                                     downX < third -> "RECENTS"
