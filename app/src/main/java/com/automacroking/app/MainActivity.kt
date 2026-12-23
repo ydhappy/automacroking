@@ -201,7 +201,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadOrCreateLibrary(): MacroLibrary {
         val prefs = getSharedPreferences(AutoMacroAccessibilityService.PREFS_NAME, MODE_PRIVATE)
         val raw = prefs.getString(AutoMacroAccessibilityService.KEY_LIBRARY, "") ?: ""
-        return MacroLibraryCodec.deserialize(raw) ?: MacroLibrary(
+        return MacroLibraryCodec.deserialize(raw, enforceImportLimits = false) ?: MacroLibrary(
             schemaVersion = 1,
             activeId = "default",
             scripts = listOf(MacroScript(id = "default", name = "기본 매크로", steps = emptyList(), repeatCount = 1)),
@@ -232,6 +232,10 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "'${chosen.name}' 선택됨", Toast.LENGTH_SHORT).show()
             }
             .setPositiveButton("새 매크로") { _, _ ->
+                if (lib.scripts.size >= MacroLibraryCodec.MAX_SCRIPTS) {
+                    Toast.makeText(this, "매크로는 최대 ${MacroLibraryCodec.MAX_SCRIPTS}개까지 만들 수 있습니다.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
                 val input = EditText(this).apply { hint = "예: 출근 자동화" }
                 AlertDialog.Builder(this)
                     .setTitle("새 매크로 만들기")

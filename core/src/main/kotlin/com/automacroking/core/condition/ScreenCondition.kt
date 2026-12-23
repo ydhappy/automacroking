@@ -10,6 +10,8 @@ data class ScreenTextNode(
     val centerX: Float,
     val centerY: Float,
     val visibleToUser: Boolean = true,
+    /** 노드 사각형 넓이(px²). 같은 문자가 컨테이너와 버튼에 함께 있을 때 가장 작은 노드를 고르는 데 쓴다. */
+    val areaPx: Long = Long.MAX_VALUE,
 )
 
 object ScreenTextMatcher {
@@ -29,12 +31,17 @@ object ScreenTextMatcher {
         if (needles.isEmpty() || bounds.widthPx <= 0 || bounds.heightPx <= 0) return null
         var matched: ScreenTextNode? = null
         for (needle in needles) {
-            matched = nodes.firstOrNull { node ->
-                node.visibleToUser && (
-                    node.text.contains(needle, ignoreCase = true) ||
-                        node.contentDesc.contains(needle, ignoreCase = true)
-                    )
+            // 같은 글자를 품은 노드가 여러 개면(예: 목록 전체 컨테이너와 그 안의 버튼)
+            // 가장 작은 노드를 눌러야 버튼 중심을 정확히 맞춘다. 넓이가 같으면 먼저 나온 노드.
+            var best: ScreenTextNode? = null
+            for (node in nodes) {
+                if (!node.visibleToUser) continue
+                if (!node.text.contains(needle, ignoreCase = true) &&
+                    !node.contentDesc.contains(needle, ignoreCase = true)
+                ) continue
+                if (best == null || node.areaPx < best.areaPx) best = node
             }
+            matched = best
             if (matched != null) break
         }
         if (matched == null) return null

@@ -83,6 +83,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** 실행 중 예약(제스처·대기·녹화 터치 복원)만 모아 지우는 핸들러. UI 갱신 콜백과 분리한다. */
+    private val runnerHandler = Handler(Looper.getMainLooper())
     private lateinit var windowManager: WindowManager
     private val stateMachine = SessionStateMachine(SessionState.READY)
     private val gestureRunner = SequentialGestureRunner(this)
@@ -102,7 +105,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var isForwardingRecordedTouch = false
     private var recordOcrEnabled = true
     private var recordOcrBtn: TextView? = null
-    private val pixelOcrHelper by lazy { PixelOcrHelper() }
+    private var pixelOcrHelper: PixelOcrHelper? = null
+
+    private fun ocrHelper(): PixelOcrHelper = pixelOcrHelper ?: PixelOcrHelper().also { pixelOcrHelper = it }
     private var overlayVisible = false
     private var barCollapsed = false
     private var markersVisible = true
@@ -124,6 +129,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private var currentStepIndex = 0
     private var pausedIteration = 1
     private var pausedStepIndex = 0
+
+    /** 일시정지 시 재개할 지점. 스텝 실행 중에는 현재 스텝, 스텝 사이 대기 중에는 다음 스텝을 가리킨다. */
+    private var resumeIteration = 1
+    private var resumeIndex = 0
 
     private val markerViews = mutableListOf<View>()
 
@@ -271,6 +280,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             unregisterReceiver(screenOffReceiver)
         } catch (_: Exception) {
         }
+        pixelOcrHelper?.close()
+        pixelOcrHelper = null
+        runnerHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
@@ -336,7 +348,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             } catch (_: Exception) {
             }
         }
+        // 제거한 뷰 계층이 서비스에 남아 메모리 누수가 되지 않도록 참조를 끊는다.
         controlBarView = null
+        statusTextView = null
+        editRowView = null
+        collapseBtn = null
+        startStopBtn = null
+        pauseResumeBtn = null
+        recordBtn = null
+        repeatCycleBtn = null
+        markersToggleBtn = null
+        recordOcrBtn = null
         overlayVisible = false
     }
 
@@ -344,7 +366,11 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         lastStopReason = reason
         activeToken?.cancel()
         activeToken = null
-        mainHandler.removeCallbacksAndMessages(null)
+        // 실행 예약만 지운다. UI 갱신(mainHandler)과 마커 롱프레스 감지는 건드리지 않는다.
+        runnerHandler.removeCallbacksAndMessages(null)
+        if (isForwardingRecordedTouch) {
+            restoreRecordOverlayTouchable()
+        }
         if (stateMachine.state == SessionState.RUNNING || stateMachine.state == SessionState.PAUSED) {
             stateMachine.dispatch(SessionEvent.REQUEST_STOP)
             stateMachine.dispatch(SessionEvent.FINISH_STOP)
@@ -378,19 +404,23 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val path = Path().apply { moveTo(point.xPx, point.yPx) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(20L, 10000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val accepted = dispatchGesture(
-            gesture,
-            object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onFinished(true, true)
-                }
+        val accepted = try {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        onFinished(true, true)
+                    }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onFinished(true, false)
-                }
-            },
-            mainHandler,
-        )
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        onFinished(true, false)
+                    }
+                },
+                runnerHandler,
+            )
+        } catch (_: Exception) {
+            false
+        }
         if (!accepted) {
             onFinished(false, false)
         }
@@ -413,19 +443,23 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(50L, 2000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val accepted = dispatchGesture(
-            gesture,
-            object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onFinished(true, true)
-                }
+        val accepted = try {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        onFinished(true, true)
+                    }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onFinished(true, false)
-                }
-            },
-            mainHandler,
-        )
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        onFinished(true, false)
+                    }
+                },
+                runnerHandler,
+            )
+        } catch (_: Exception) {
+            false
+        }
         if (!accepted) {
             onFinished(false, false)
         }
@@ -437,7 +471,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         onElapsed: () -> Unit,
     ) {
         if (token.isCancelled) return
-        mainHandler.postDelayed({
+        runnerHandler.postDelayed({
             if (!token.isCancelled) {
                 onElapsed()
             }
@@ -455,7 +489,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             onResult(uiHit)
             return
         }
-        pixelOcrHelper.findTextCenterOnScreen(this, targetText) { pt ->
+        ocrHelper().findTextCenterOnScreen(this, targetText) { pt ->
             onResult(pt?.let { PixelPoint(stepId, it.first, it.second) })
         }
     }
@@ -465,75 +499,85 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         stepId: Int,
         bounds: ScreenBounds,
     ): PixelPoint? {
-        val root = try {
-            rootInActiveWindow
+        try {
+            val root = rootInActiveWindow ?: return null
+            val collected = mutableListOf<ScreenTextNode>()
+            fun collect(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 32) return
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val txt = node.text?.toString() ?: ""
+                val desc = node.contentDescription?.toString() ?: ""
+                // 글자가 있어도 경계가 비어 있으면 누를 수 없는 노드이므로 제외한다.
+                if (!rect.isEmpty && (txt.isNotBlank() || desc.isNotBlank())) {
+                    collected.add(
+                        ScreenTextNode(
+                            text = txt,
+                            contentDesc = desc,
+                            centerX = rect.exactCenterX(),
+                            centerY = rect.exactCenterY(),
+                            visibleToUser = node.isVisibleToUser,
+                            areaPx = rect.width().toLong() * rect.height().toLong(),
+                        ),
+                    )
+                }
+                for (i in 0 until node.childCount) {
+                    collect(node.getChild(i), depth + 1)
+                }
+            }
+            collect(root, 0)
+            return ScreenTextMatcher.findMatch(targetText, collected, bounds, stepId)
         } catch (_: Exception) {
-            null
-        } ?: return null
-
-        val collected = mutableListOf<ScreenTextNode>()
-        fun collect(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 32) return
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val txt = node.text?.toString() ?: ""
-            val desc = node.contentDescription?.toString() ?: ""
-            if (txt.isNotBlank() || desc.isNotBlank()) {
-                collected.add(
-                    ScreenTextNode(
-                        text = txt,
-                        contentDesc = desc,
-                        centerX = rect.exactCenterX(),
-                        centerY = rect.exactCenterY(),
-                        visibleToUser = node.isVisibleToUser,
-                    ),
-                )
-            }
-            for (i in 0 until node.childCount) {
-                collect(node.getChild(i), depth + 1)
-            }
+            // 화면 전환 중 사라진 노드를 읽다가 예외가 나도 매크로를 죽이지 않는다.
+            return null
         }
-        collect(root, 0)
-        return ScreenTextMatcher.findMatch(targetText, collected, bounds, stepId)
     }
 
     override fun performSetText(
         step: MacroStep,
         iteration: Int,
     ): ResultStatus {
-        val root = try {
-            rootInActiveWindow
+        return try {
+            val root = rootInActiveWindow ?: return ResultStatus.FAILED
+            // 포커스가 비밀번호 입력창에 있을 때는 다른 입력창을 찾아 대신 쓰지 않고 즉시 중단한다.
+            val focusedInput = try {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } catch (_: Exception) {
+                null
+            }
+            if (focusedInput?.isPassword == true) return ResultStatus.FAILED
+
+            val node = findEditableNode(root) ?: return ResultStatus.FAILED
+            if (node.isPassword) return ResultStatus.FAILED
+
+            val existing = node.text?.toString() ?: ""
+            val now = Date()
+            val vars = mapOf(
+                "count" to iteration.toString(),
+                "date" to SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(now),
+                "time" to SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(now),
+            )
+            val mode = TextEditMode.fromNameOrDefault(step.textMode)
+            val nextText = TextTransform.apply(
+                existing = existing,
+                mode = mode,
+                payload = step.targetText,
+                findText = step.findText,
+                vars = vars,
+            )
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
+            }
+            val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (!accepted) return ResultStatus.FAILED
+            node.refresh()
+            val after = node.text?.toString()
+            if (after == nextText) ResultStatus.SUCCESS else ResultStatus.UNVERIFIED
         } catch (_: Exception) {
-            null
-        } ?: return ResultStatus.FAILED
-
-        val node = findEditableNode(root) ?: return ResultStatus.FAILED
-        if (node.isPassword) return ResultStatus.FAILED
-
-        val existing = node.text?.toString() ?: ""
-        val now = Date()
-        val vars = mapOf(
-            "count" to iteration.toString(),
-            "date" to SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(now),
-            "time" to SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(now),
-        )
-        val mode = TextEditMode.fromNameOrDefault(step.textMode)
-        val nextText = TextTransform.apply(
-            existing = existing,
-            mode = mode,
-            payload = step.targetText,
-            findText = step.findText,
-            vars = vars,
-        )
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
+            // 화면 전환으로 사라진 노드에 접근하면 예외가 날 수 있다. 매크로를 죽이지 않고 실패로 기록한다.
+            ResultStatus.FAILED
         }
-        val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!accepted) return ResultStatus.FAILED
-        node.refresh()
-        val after = node.text?.toString()
-        return if (after == nextText) ResultStatus.SUCCESS else ResultStatus.UNVERIFIED
     }
 
     private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -584,13 +628,17 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         return performGlobalAction(code)
     }
 
-    private fun recordGlobalActionFromSystem(actionName: String, executeNow: Boolean) {
+    private fun recordGlobalActionFromSystem(
+        actionName: String,
+        executeNow: Boolean,
+        gapOverrideMs: Long? = null,
+    ) {
         val now = SystemClock.elapsedRealtime()
         if (actionName == lastGlobalRecordAction && (now - lastGlobalRecordAtMs) < 450L) {
             if (executeNow) performGlobalActionStep(actionName)
             return
         }
-        val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60_000L) else 450L
+        val gap = gapOverrideMs ?: if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60_000L) else 450L
         lastRecordAtMs = now
         lastGlobalRecordAtMs = now
         lastGlobalRecordAction = actionName
@@ -616,7 +664,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     }
 
     private fun toggleRecording() {
-        if (stateMachine.state == SessionState.RUNNING) return
+        if (stateMachine.state == SessionState.RUNNING || stateMachine.state == SessionState.PAUSED) return
         isRecording = !isRecording
         lastRecordAtMs = if (isRecording) SystemClock.elapsedRealtime() else 0L
         lastRecordX = -1f
@@ -667,25 +715,16 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         val swipeThreshold = density * 24f
                         val now = SystemClock.elapsedRealtime()
                         val gap = if (lastRecordAtMs > 0L) (now - lastRecordAtMs).coerceIn(100L, 60000L) else 350L
-                        lastRecordAtMs = now
-                        lastRecordX = downX
-                        lastRecordY = downY
-
-                        if (steps.isNotEmpty()) {
-                            steps[steps.lastIndex] = steps.last().copy(delayAfterMs = gap)
-                        }
-
                         val bounds = currentBounds()
-                        val id = nextStepId++
-                        val idx = steps.size
                         val isSwipe = dist > swipeThreshold
                         val isLongPress = !isSwipe && holdMs >= 450L
 
                         // Detect system bar touches -> GLOBAL_ACTION (3-button nav bar only, no edge swipe)
                         val insets = windowManager.currentWindowMetrics.windowInsets
                         val statusInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
+                        val cutoutInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
                         val navInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
-                        val statusBarZone = statusInsets.top.toFloat().coerceAtLeast(dp(24).toFloat())
+                        val statusBarZone = maxOf(statusInsets.top, cutoutInsets.top).toFloat().coerceAtLeast(dp(24).toFloat())
                         val navBarZone = navInsets.bottom.toFloat()
                         val systemBarAction: String? = when {
                             downY <= statusBarZone -> {
@@ -701,9 +740,19 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                             else -> null
                         }
                         if (systemBarAction != null) {
-                            recordGlobalActionFromSystem(systemBarAction, executeNow = true)
+                            // 이전 기록 시각을 먼저 덮지 않고 넘겨야 실제 터치 간격이 그대로 지연으로 저장된다.
+                            recordGlobalActionFromSystem(systemBarAction, executeNow = true, gapOverrideMs = gap)
                             return@setOnTouchListener true
                         }
+
+                        lastRecordAtMs = now
+                        lastRecordX = downX
+                        lastRecordY = downY
+                        if (steps.isNotEmpty()) {
+                            steps[steps.lastIndex] = steps.last().copy(delayAfterMs = gap)
+                        }
+                        val id = nextStepId++
+                        val idx = steps.size
 
                         val startPt = CoordinateTransform.fromPixel(id, idx, downX, downY, bounds)
                         val detectedText = if (recordOcrEnabled && !isSwipe && !isLongPress) findTextAtPoint(downX, downY) else null
@@ -769,7 +818,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         updateStatus("녹화 중 (${steps.size}스텝 · $label · 지연 ${gap}ms)")
                         if (recordOcrEnabled && !isSwipe && !isLongPress && detectedText.isNullOrBlank()) {
                             val recordedId = id
-                            pixelOcrHelper.recognizeNearPoint(this@AutoMacroAccessibilityService, downX, downY) { ocrText ->
+                            ocrHelper().recognizeNearPoint(this@AutoMacroAccessibilityService, downX, downY) { ocrText ->
                                 if (!ocrText.isNullOrBlank()) {
                                     val idxToUpdate = steps.indexOfFirst { it.id == recordedId }
                                     if (idxToUpdate >= 0) {
@@ -842,9 +891,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         }
 
         val restoreRunnable = Runnable { restoreRecordOverlayTouchable() }
-        mainHandler.postDelayed(restoreRunnable, durationMs + 550L)
+        runnerHandler.postDelayed(restoreRunnable, durationMs + 550L)
 
-        mainHandler.postDelayed({
+        runnerHandler.postDelayed({
             val path = Path().apply {
                 moveTo(startX, startY)
                 if (isSwipe) {
@@ -853,23 +902,27 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             }
             val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(40L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        mainHandler.removeCallbacks(restoreRunnable)
-                        restoreRecordOverlayTouchable()
-                    }
+            val dispatched = try {
+                dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            runnerHandler.removeCallbacks(restoreRunnable)
+                            restoreRecordOverlayTouchable()
+                        }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        mainHandler.removeCallbacks(restoreRunnable)
-                        restoreRecordOverlayTouchable()
-                    }
-                },
-                mainHandler,
-            )
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            runnerHandler.removeCallbacks(restoreRunnable)
+                            restoreRecordOverlayTouchable()
+                        }
+                    },
+                    runnerHandler,
+                )
+            } catch (_: Exception) {
+                false
+            }
             if (!dispatched) {
-                mainHandler.removeCallbacks(restoreRunnable)
+                runnerHandler.removeCallbacks(restoreRunnable)
                 restoreRecordOverlayTouchable()
             }
         }, 55L)
@@ -964,6 +1017,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
 
         val token = CancellationToken(tr.sessionId)
         activeToken = token
+        resumeIteration = fromIteration
+        resumeIndex = fromIndex
         setMarkersTouchable(false)
         refreshButtons()
 
@@ -972,7 +1027,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
         val targetRepeat = repeatCount
 
         // Wait 60ms so WindowManager commits FLAG_NOT_TOUCHABLE on markers before step #1 dispatches
-        mainHandler.postDelayed({
+        runnerHandler.postDelayed({
             if (activeToken !== token || token.isCancelled) return@postDelayed
             gestureRunner.runScript(
                 steps = snapshot,
@@ -984,6 +1039,9 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 onProgress = { progress ->
                     currentIteration = progress.iteration
                     currentStepIndex = progress.stepIndex
+                    // 스텝 실행 중에 일시정지하면 이 스텝부터 다시 시작하는 것이 가장 안전하다.
+                    resumeIteration = progress.iteration
+                    resumeIndex = progress.stepIndex
                     val repeatText = if (progress.repeatCount == 0) {
                         "무한 #${progress.iteration}"
                     } else {
@@ -993,6 +1051,12 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                         updateStatus("실행 중 ($repeatText · 스텝 ${progress.stepIndex + 1}/${progress.totalSteps})")
                     }
                 },
+                onAdvance = { iteration, nextIndex ->
+                    // 스텝이 끝나고 대기 중이면 다음 스텝부터 재개한다(완료한 스텝 중복 실행 방지).
+                    resumeIteration = iteration
+                    resumeIndex = nextIndex
+                },
+                boundsProvider = { currentBounds() },
                 onAllDone = {
                     mainHandler.post {
                         if (activeToken === token && !token.isCancelled) {
@@ -1013,12 +1077,15 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private fun togglePauseResume() {
         when (stateMachine.state) {
             SessionState.RUNNING -> {
-                pausedIteration = currentIteration
-                pausedStepIndex = currentStepIndex
+                pausedIteration = resumeIteration
+                pausedStepIndex = resumeIndex
                 stateMachine.dispatch(SessionEvent.PAUSE)
                 activeToken?.cancel()
                 activeToken = null
-                mainHandler.removeCallbacksAndMessages(null)
+                runnerHandler.removeCallbacksAndMessages(null)
+                if (isForwardingRecordedTouch) {
+                    restoreRecordOverlayTouchable()
+                }
                 setMarkersTouchable(true)
                 updateStatus("일시정지 (${pausedIteration}회차 스텝 ${pausedStepIndex + 1})")
             }
@@ -1178,7 +1245,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
     private fun loadScript() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val libRaw = prefs.getString(KEY_LIBRARY, "") ?: ""
-        val lib = MacroLibraryCodec.deserialize(libRaw)
+        val lib = MacroLibraryCodec.deserialize(libRaw, enforceImportLimits = false)
         val parsed = if (lib != null) {
             lib.scripts.firstOrNull { it.id == lib.activeId } ?: lib.scripts.first()
         } else {
@@ -1212,7 +1279,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             repeatCount = repeatCount,
         )
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val existingLib = MacroLibraryCodec.deserialize(prefs.getString(KEY_LIBRARY, "") ?: "")
+        val existingLib = MacroLibraryCodec.deserialize(prefs.getString(KEY_LIBRARY, "") ?: "", enforceImportLimits = false)
         val updatedScripts = if (existingLib != null) {
             val replaced = existingLib.scripts.map { if (it.id == current.id) current else it }
             if (replaced.any { it.id == current.id }) replaced else replaced + current
@@ -1292,6 +1359,10 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 }
                 StepKind.WAIT, StepKind.FIND_TAP, StepKind.SET_TEXT, StepKind.WAIT_FOR_TEXT, StepKind.GLOBAL_ACTION, StepKind.LAUNCH_APP -> {}
             }
+        }
+        // 실행 중에 회전 등으로 마커를 다시 그려도 새 마커가 터치를 가로채지 않게 상태를 다시 적용한다.
+        if (stateMachine.state == SessionState.RUNNING || stateMachine.state == SessionState.PAUSED) {
+            setMarkersTouchable(false)
         }
     }
 
@@ -1374,7 +1445,8 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
-                    if (!longPressed && ev.action == MotionEvent.ACTION_UP) {
+                    // 실제로 드래그한 경우에만 좌표를 저장한다(단순 탭으로 반올림 저장이 반복되지 않게).
+                    if (!longPressed && moved && ev.action == MotionEvent.ACTION_UP) {
                         onMoved(lp.x + size / 2, lp.y + size / 2)
                     }
                     true
@@ -1814,7 +1886,7 @@ class AutoMacroAccessibilityService : AccessibilityService(), GestureBackend {
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         val editPayload = EditText(this).apply {
-            hint = "입력·교체할 텍스트 (예: 테스트 #{count})"
+            hint = "입력·교체할 텍스트 (예: 테스트 {count})"
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             setBackgroundColor(Color.rgb(38, 46, 66))

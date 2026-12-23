@@ -11,8 +11,8 @@ android {
         applicationId = "com.automacroking.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.6.15"
+        versionCode = 25
+        versionName = "0.6.16"
     }
 
     buildFeatures {
